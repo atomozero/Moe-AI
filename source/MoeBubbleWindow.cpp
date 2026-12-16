@@ -34,6 +34,7 @@
 #include <Catalog.h>
 #include "MoeDefs.h"
 #include "MoeBubbleWindow.h"
+#include "MoeBubbleShape.h"
 #include "MoeClaudeClient.h"
 #include "MoeActiveWindowWatcher.h"
 #include "MoePointerMarker.h"
@@ -79,7 +80,6 @@ public:
       fShape(NULL),
       fShapeSide(MOE_TAIL_NONE),
       fShapeTail(0),
-      fShapeHasTail(false),
       fMode(kIdle)
   {
     SetViewColor(B_TRANSPARENT_COLOR);
@@ -274,53 +274,18 @@ public:
     _RenderShape();
   }
 
-  // Continuous coordinates: pixel (x, y) covers [x, x+1) x [y, y+1).
-  static bool _InRoundRect(float px, float py, float l, float t, float r,
-                           float b, float radius)
-  {
-    if (px < l || px > r || py < t || py > b)
-      return false;
-    float cx = px < l + radius ? l + radius
-             : (px > r - radius ? r - radius : px);
-    float cy = py < t + radius ? t + radius
-             : (py > b - radius ? b - radius : py);
-    float dx = px - cx, dy = py - cy;
-    return dx * dx + dy * dy <= radius * radius;
-  }
-
-  static bool _InTriangle(float px, float py, const BPoint* p)
-  {
-    float d1 = (px - p[1].x) * (p[0].y - p[1].y)
-             - (p[0].x - p[1].x) * (py - p[1].y);
-    float d2 = (px - p[2].x) * (p[1].y - p[2].y)
-             - (p[1].x - p[2].x) * (py - p[2].y);
-    float d3 = (px - p[0].x) * (p[2].y - p[0].y)
-             - (p[2].x - p[0].x) * (py - p[0].y);
-    bool neg = d1 < 0 || d2 < 0 || d3 < 0;
-    bool pos = d1 > 0 || d2 > 0 || d3 > 0;
-    return !(neg && pos);
-  }
-
-  bool _InBubble(float px, float py) const
-  {
-    if (_InRoundRect(px, py, fShapeBody.left, fShapeBody.top,
-                     fShapeBody.right, fShapeBody.bottom, kCornerRadius))
-      return true;
-    return fShapeHasTail && _InTriangle(px, py, fShapeTailPts);
-  }
-
   void _RenderShape(void)
   {
     // Body in continuous coordinates: BRect(0,0,9,9) covers [0,10)
     BRect body = BodyRect();
-    fShapeBody.Set(body.left, body.top, body.right + 1, body.bottom + 1);
-    BPoint pts[3];
-    fShapeHasTail = _TailPoints(body, pts);
-    if (fShapeHasTail) {
+    BRect shapeBody(body.left, body.top, body.right + 1, body.bottom + 1);
+    BPoint pts[3], tail[3];
+    bool hasTail = _TailPoints(body, pts);
+    if (hasTail) {
       // Push the base half a pixel into the body and move the points to
       // continuous coordinates, so that body and tail join seamlessly
       for (int i = 0; i < 3; i++)
-        fShapeTailPts[i] = pts[i] + BPoint(0.5, 0.5);
+        tail[i] = pts[i] + BPoint(0.5, 0.5);
       BPoint in;
       switch (fSide) {
         case MOE_TAIL_BOTTOM: in.Set(0, -1); break;
@@ -328,70 +293,15 @@ public:
         case MOE_TAIL_RIGHT:  in.Set(-1, 0); break;
         default:              in.Set(1, 0); break;
       }
-      fShapeTailPts[0] += in;
-      fShapeTailPts[2] += in;
+      tail[0] += in;
+      tail[2] += in;
     }
 
-    const int kSub = 4;                 // 4x4 samples per pixel
-    const float kShadowAlpha = 40 / 255.0f;
-    const float kGrey = 180, kWhite = 255;
-
-    int32 width = fShape->Bounds().IntegerWidth() + 1;
-    int32 height = fShape->Bounds().IntegerHeight() + 1;
-    int32 bpr = fShape->BytesPerRow();
-    uint8* bits = (uint8*)fShape->Bits();
-
-    // Pixels well inside the body are plain white
-    BRect solid = fShapeBody.InsetByCopy(kCornerRadius + 2, 3);
-    BRect solid2 = fShapeBody.InsetByCopy(3, kCornerRadius + 2);
-
-    for (int32 y = 0; y < height; y++) {
-      uint8* row = bits + y * bpr;
-      for (int32 x = 0; x < width; x++) {
-        uint8* px = row + x * 4;      // B_RGBA32: B, G, R, A
-        if (solid.Contains(BPoint(x + 0.5f, y + 0.5f))
-            || solid2.Contains(BPoint(x + 0.5f, y + 0.5f))) {
-          px[0] = px[1] = px[2] = px[3] = 255;
-          continue;
-        }
-
-        int fill = 0, inner = 0, shadow = 0;
-        for (int sy = 0; sy < kSub; sy++) {
-          for (int sx = 0; sx < kSub; sx++) {
-            float fx = x + (sx + 0.5f) / kSub;
-            float fy = y + (sy + 0.5f) / kSub;
-            if (_InBubble(fx, fy)) {
-              fill++;
-              // Inside by more than the 1 px border?
-              if (_InBubble(fx - 1, fy) && _InBubble(fx + 1, fy)
-                  && _InBubble(fx, fy - 1) && _InBubble(fx, fy + 1))
-                inner++;
-            } else if (_InRoundRect(fx - kShadow, fy - kShadow,
-                         fShapeBody.left, fShapeBody.top,
-                         fShapeBody.right, fShapeBody.bottom,
-                         kCornerRadius)) {
-              shadow++;
-            }
-          }
-        }
-
-        const float n = kSub * kSub;
-        float fillA = fill / n;
-        float shadowA = shadow / n * kShadowAlpha;
-        float alpha = fillA + shadowA;   // the two do not overlap
-        if (alpha <= 0) {
-          px[0] = px[1] = px[2] = px[3] = 0;
-          continue;
-        }
-        // Not premultiplied: the color of the covered part only
-        float grey = fill > 0
-          ? (inner * kWhite + (fill - inner) * kGrey) / fill : 0;
-        float c = grey * fillA / alpha;  // shadow is black
-        uint8 v = (uint8)(c + 0.5f);
-        px[0] = px[1] = px[2] = v;
-        px[3] = (uint8)(alpha * 255 + 0.5f);
-      }
-    }
+    moe_render_bubble_shape((uint8*)fShape->Bits(), fShape->BytesPerRow(),
+                            fShape->Bounds().IntegerWidth() + 1,
+                            fShape->Bounds().IntegerHeight() + 1,
+                            shapeBody, hasTail ? tail : NULL,
+                            kCornerRadius, kShadow, 4);
   }
 
 private:
@@ -464,9 +374,6 @@ private:
   BBitmap*    fShape;
   moe_tail_side fShapeSide;
   float       fShapeTail;
-  BRect       fShapeBody;
-  bool        fShapeHasTail;
-  BPoint      fShapeTailPts[3];
   BRect       fBackgroundRect;
   int32       fMode;
   BPoint      fGrabScreen;
@@ -813,22 +720,10 @@ MoeBubbleWindow::ShowNear(BRect mascotFrame)
     return;
 
   fLastMascotFrame = mascotFrame;
+  if (mascotFrame.Intersects(BScreen(this).Frame()))
+    fLastOnScreenMascot = mascotFrame;
   if (fPinned) {
-    BRect deskbar;
-    BRect usable = _UsableScreen(&deskbar);
-    BRect frame(fPinnedAt.x, fPinnedAt.y,
-                fPinnedAt.x + fBodyWidth + kShadow,
-                fPinnedAt.y + fBodyHeight + kShadow);
-    // Keep it on screen if the resolution changed since it was pinned
-    if (frame.right > usable.right)
-      frame.OffsetBy(usable.right - frame.right, 0);
-    if (frame.bottom > usable.bottom)
-      frame.OffsetBy(0, usable.bottom - frame.bottom);
-    if (frame.left < usable.left)
-      frame.OffsetBy(usable.left - frame.left, 0);
-    if (frame.top < usable.top)
-      frame.OffsetBy(0, usable.top - frame.top);
-    _ApplyGeometry(frame, MOE_TAIL_NONE, 0, true);
+    _PlacePinned(mascotFrame, true);
   } else {
     _PlaceNear(mascotFrame, true);
   }
@@ -845,8 +740,10 @@ MoeBubbleWindow::RepositionNear(BRect mascotFrame)
   if (!Lock())
     return;
   fLastMascotFrame = mascotFrame;
-  if (!IsHidden() && !fPinned)
-    _PlaceNear(mascotFrame, false);
+  if (mascotFrame.Intersects(BScreen(this).Frame()))
+    fLastOnScreenMascot = mascotFrame;
+  if (!IsHidden())
+    _Follow(mascotFrame);
   Unlock();
 }
 
@@ -875,17 +772,72 @@ MoeBubbleWindow::ClearAvoidPoint(void)
 
 
 void
+MoeBubbleWindow::_Follow(BRect mascotFrame)
+{
+  if (fPinned)
+    _PlacePinned(mascotFrame, false);
+  else
+    _PlaceNear(mascotFrame, false);
+}
+
+
+// A pinned bubble keeps the offset it was dropped at from the mascot's
+// top left corner, and stays on screen.
+void
+MoeBubbleWindow::_PlacePinned(BRect mascotFrame, bool forceShow)
+{
+  // A hidden mascot is parked far off screen: stay where we are
+  BRect screen = BScreen(this).Frame();
+  if (!mascotFrame.Intersects(screen)) {
+    if (!forceShow)
+      return;
+    mascotFrame = fLastOnScreenMascot.IsValid() ? fLastOnScreenMascot
+      : BRect(screen.Width() / 2, screen.Height() / 2,
+              screen.Width() / 2, screen.Height() / 2);
+  } else {
+    fLastOnScreenMascot = mascotFrame;
+  }
+
+  BRect deskbar;
+  BRect usable = _UsableScreen(&deskbar);
+  BPoint at = mascotFrame.LeftTop() + fPinOffset;
+  BRect frame(at.x, at.y, at.x + fBodyWidth + kShadow,
+              at.y + fBodyHeight + kShadow);
+  if (frame.right > usable.right)
+    frame.OffsetBy(usable.right - frame.right, 0);
+  if (frame.bottom > usable.bottom)
+    frame.OffsetBy(0, usable.bottom - frame.bottom);
+  if (frame.left < usable.left)
+    frame.OffsetBy(usable.left - frame.left, 0);
+  if (frame.top < usable.top)
+    frame.OffsetBy(0, usable.top - frame.top);
+
+  if (!forceShow && frame == Frame()
+      && fBubbleView->Side() == MOE_TAIL_NONE)
+    return;
+  _ApplyGeometry(frame, MOE_TAIL_NONE, 0, forceShow);
+}
+
+
+void
 MoeBubbleWindow::DragFinished(void)
 {
-  // Moved by hand: stay here, without a tail, until "Follow the mascot"
+  // Moved by hand: keep this offset from the mascot, without a tail,
+  // until "Follow the mascot"
   BRect body = fBubbleView->BodyRect();
   BRect frame = Frame();
   BRect pinned(frame.left + body.left, frame.top + body.top,
                frame.left + body.right + kShadow,
                frame.top + body.bottom + kShadow);
 
+  BRect mascot = fLastMascotFrame;
+  if (!mascot.Intersects(BScreen(this).Frame()))
+    mascot = fLastOnScreenMascot;
+  if (!mascot.IsValid())
+    return;  // nothing to be relative to: leave it where it is
+
   fPinned = true;
-  fPinnedAt = pinned.LeftTop();
+  fPinOffset = pinned.LeftTop() - mascot.LeftTop();
   _ApplyGeometry(pinned, MOE_TAIL_NONE, 0, false);
   _SaveGeometry();
 }
@@ -916,7 +868,10 @@ MoeBubbleWindow::FollowMascot(void)
 }
 
 
-// Geometry is stored as "width height pinned x y" in bubble_geometry.
+// Geometry is stored as "width height pinned dx dy rel" in
+// bubble_geometry: dx dy is the offset from the mascot's top left corner.
+// Older files had an absolute position and no "rel": those are read as
+// not pinned.
 void
 MoeBubbleWindow::_LoadGeometry(void)
 {
@@ -930,15 +885,18 @@ MoeBubbleWindow::_LoadGeometry(void)
       buf[n] = '\0';
       float w, h, x, y;
       int pinned;
-      if (sscanf(buf, "%f %f %d %f %f", &w, &h, &pinned, &x, &y) == 5) {
+      char rel[8] = "";
+      int fields = sscanf(buf, "%f %f %d %f %f %7s", &w, &h, &pinned, &x,
+                          &y, rel);
+      if (fields >= 5) {
         BRect screen = BScreen().Frame();
         if (w >= kMinBodyWidth && w <= screen.Width()
             && h >= kMinBodyHeight && h <= screen.Height()) {
           fBodyWidth = w;
           fBodyHeight = h;
         }
-        fPinned = pinned != 0;
-        fPinnedAt.Set(x, y);
+        fPinned = pinned != 0 && fields == 6 && strcmp(rel, "rel") == 0;
+        fPinOffset.Set(x, y);
       }
     }
   }
@@ -970,8 +928,8 @@ MoeBubbleWindow::_SaveGeometry(void)
   if (file.InitCheck() != B_OK)
     return;
   BString data;
-  data.SetToFormat("%.0f %.0f %d %.0f %.0f\n", fBodyWidth, fBodyHeight,
-                   fPinned ? 1 : 0, fPinnedAt.x, fPinnedAt.y);
+  data.SetToFormat("%.0f %.0f %d %.0f %.0f rel\n", fBodyWidth,
+                   fBodyHeight, fPinned ? 1 : 0, fPinOffset.x, fPinOffset.y);
   file.Write(data.String(), data.Length());
 }
 
@@ -1379,8 +1337,10 @@ MoeBubbleWindow::MessageReceived(BMessage* msg)
       BRect mascotFrame;
       if (msg->FindRect("mascot_frame", &mascotFrame) == B_OK) {
         fLastMascotFrame = mascotFrame;
-        if (!IsHidden() && !fPinned)
-          _PlaceNear(mascotFrame, false);
+        if (mascotFrame.Intersects(BScreen(this).Frame()))
+          fLastOnScreenMascot = mascotFrame;
+        if (!IsHidden())
+          _Follow(mascotFrame);
       }
       break;
     }

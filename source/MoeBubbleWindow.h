@@ -75,6 +75,8 @@ private:
   void _ScrollToBottom(void);
 
   void _PlaceNear(BRect mascotFrame, bool forceShow);
+  void _PlacePinned(BRect mascotFrame, bool forceShow);
+  void _Follow(BRect mascotFrame);
   void _ComputePlacement(BRect mascotFrame, BRect* frame,
                          moe_tail_side* side, float* tailPos) const;
   BRect _UsableScreen(BRect* deskbarFrame) const;
@@ -100,7 +102,8 @@ private:
   float         fBodyWidth;     // bubble body, without the tail
   float         fBodyHeight;
   bool          fPinned;        // moved by the user: stop following
-  BPoint        fPinnedAt;
+  BPoint        fPinOffset;     // pinned: from the mascot's top left
+  BRect         fLastOnScreenMascot;
   BRect         fLastMascotFrame;
   BPoint        fAvoidPoint;
   bool          fUnread;        // response arrived while not looked at
