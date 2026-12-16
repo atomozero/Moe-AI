@@ -528,6 +528,15 @@ MoeMascot::MoveToPrefered(void)
     {
       mTargetFrame = watcher->CurrentFrame();
       mTargetTab = watcher->CurrentTabFrame();
+
+      // A fullscreen window (a game, a video): its content covers the
+      // whole screen, with no tab or border showing. Get out of the way
+      // until another window is active, like when there is no window.
+      if (mTargetFrame.Contains(BScreen().Frame()))
+	{
+	  mTargetFrame.Set(-10000, -10000, -10000, -10000);
+	  mTargetTab = BRect();
+	}
     }
   else
     {
@@ -782,7 +791,7 @@ MoeMascot::MouseUp(MoeWindowSlice *slice,
   if (mSide == MOE_LEFT_TOP_RIGHT_BOTTOM && ! is_parked(mPrevTargetFrame))
     {
       // The inverse of MoveToPrefered(), with the same seat
-      float w = frame.Width(), h = frame.Height();
+      float w = frame.Width();
       float seat;
       BRect outer = seat_on_window(mPrevTargetFrame, mPrevTargetTab,
 				   point.x + w / 2, &seat);
@@ -791,8 +800,10 @@ MoeMascot::MouseUp(MoeWindowSlice *slice,
       float room = outer.Width() - w;
       xrate = mIsXLocked || room <= 0 ? mXRate
 	: std::max(0.0f, std::min(1.0f, (point.x - outer.left) / room));
-      yrate = mIsYLocked ? mYRate
-	: std::max(0.0f, std::min(1.0f, 1 + (point.y - seat) / h));
+      // She sits on the window: a drag chooses where along the edge, not
+      // how she sits. Storing the height she was dropped at made her
+      // stand on the edge (or float) from then on.
+      yrate = mYRate;
 
       BMessage msg(MOE_RATE_MODIFIED);
       msg.AddPoint("data", BPoint(xrate, yrate));
