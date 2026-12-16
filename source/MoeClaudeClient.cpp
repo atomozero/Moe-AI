@@ -11,6 +11,8 @@
 
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <Alert.h>
 #include <Application.h>
@@ -23,6 +25,7 @@
 #include <DataIO.h>
 #include <Message.h>
 #include <Path.h>
+#include <Screen.h>
 #include <TextControl.h>
 #include <Url.h>
 #include <String.h>
@@ -44,7 +47,7 @@ static const char* kClaudeApiUrl =
 static const char* kAnthropicVersion =
   "2023-06-01";
 static const char* kDefaultModel =
-  "claude-sonnet-4-20250514";
+  "claude-sonnet-5-5";
 static const char* kDefaultPippoUrl =
   "http://127.0.0.1:2607/mcp";
 static const char* kDefaultSystemPrompt =
@@ -58,6 +61,89 @@ static const char* kDefaultSystemPrompt =
   "IMPORTANT: Always start your response with a language tag like [lang:it] or [lang:en] "
   "indicating the language you are responding in (ISO 639-1 code). "
   "This tag will be used for text-to-speech and will not be shown to the user.";
+
+
+// Guide mode: Moe can look at the screen and read information, but it
+// cannot click, type, launch or quit apps, run commands or write files.
+// Only these Pippo tools are offered to the model, and only these are
+// executed if the model asks for another one anyway.
+static const char* kGuideModeTools[] = {
+  "screenshot",
+  "screenshot_region",
+  "get_screen_info",
+  "list_windows",
+  "list_apps",
+  "get_property",
+  "count_property",
+  "get_suites",
+  "system_info",
+  "haiku_docs",
+  "list_topics",
+  NULL
+};
+
+static const char* kGuideModePrompt =
+  " You are in guide mode: you can look at the screen with the screenshot "
+  "tool and read information, but you cannot click, type or change "
+  "anything. When the user asks how to do something, take a screenshot "
+  "if it helps (prefer format jpeg), then show them where to click with "
+  "the point_at tool, using pixel coordinates in that screenshot, and "
+  "name the element in your answer. Guide one step at a time.";
+
+// Handled by Moe itself, not by Pippo
+static const char* kPointAtTool = "point_at";
+static const char* kPointAtSchema =
+  "{\"name\":\"point_at\","
+  "\"description\":\"Show the user where to click: draws a blinking red "
+  "frame around a point on the screen for about 10 seconds and moves the "
+  "chat bubble out of the way. x and y are pixel coordinates in the most "
+  "recent screenshot image, as you see it; Moe converts them to screen "
+  "coordinates. Take a screenshot first. Use it for one target at a "
+  "time.\","
+  "\"input_schema\":{\"type\":\"object\",\"properties\":{"
+  "\"x\":{\"type\":\"number\",\"description\":\"Horizontal "
+  "position in the screenshot, in pixels from the left edge\"},"
+  "\"y\":{\"type\":\"number\",\"description\":\"Vertical position in "
+  "the screenshot, in pixels from the top edge\"}},"
+  "\"required\":[\"x\",\"y\"]}}";
+
+
+// Finds the number that follows key in JSON text, also when the JSON is
+// itself an escaped string inside another document (\"key\":1.5).
+static bool
+_NumberAfterKey(const BString& json, const char* key, double* out)
+{
+  int32 pos = json.FindFirst(key);
+  if (pos < 0)
+    return false;
+  pos += strlen(key);
+  const char* s = json.String();
+  int32 len = json.Length();
+  while (pos < len && (s[pos] == '"' || s[pos] == '\\' || s[pos] == ' '))
+    pos++;
+  if (pos >= len || s[pos] != ':')
+    return false;
+  pos++;
+  while (pos < len && s[pos] == ' ')
+    pos++;
+  char* end = NULL;
+  double value = strtod(s + pos, &end);
+  if (end == s + pos)
+    return false;
+  *out = value;
+  return true;
+}
+
+
+static bool
+_IsGuideModeTool(const char* name)
+{
+  for (int32 i = 0; kGuideModeTools[i] != NULL; i++) {
+    if (strcmp(name, kGuideModeTools[i]) == 0)
+      return true;
+  }
+  return false;
+}
 
 
 static MoeClaudeClient* sClient = NULL;
@@ -81,7 +167,12 @@ MoeClaudeClient::MoeClaudeClient(void)
     fPippoUrl(kDefaultPippoUrl),
     fSystemPrompt(kDefaultSystemPrompt),
     fToolSchemasFetchedAt(0),
-    fToolLoopCount(0)
+    fToolLoopCount(0),
+    fHasShot(false),
+    fShotOriginX(0),
+    fShotOriginY(0),
+    fShotScaleX(1),
+    fShotScaleY(1)
 {
   _LoadApiKey();
   _LoadSettings();
@@ -324,6 +415,9 @@ MoeClaudeClient::_BuildRequestBody(const char* /*userText*/)
   }
   watcher->Unlock();
 
+  if (fToolSchemas.Length() > 0)
+    systemPrompt << kGuideModePrompt;
+
   if (_IsTtsEnabled()) {
     systemPrompt << " IMPORTANT: Voice mode is active. Your responses will be "
                     "read aloud. Keep answers SHORT (1-3 sentences max). "
@@ -341,10 +435,26 @@ MoeClaudeClient::_BuildRequestBody(const char* /*userText*/)
     body << "\"tools\":" << fToolSchemas << ",";
 
   // Build messages array from history
+  // Keep images only in the newest kMaxImageMessages messages that
+  // have them: each screenshot costs about a thousand tokens or more.
+  int32 count = fHistory.CountItems();
+  int32 firstImageKept = count;
+  int32 imagesKept = 0;
+  for (int32 i = count - 1; i >= 0 && imagesKept < kMaxImageMessages; i--) {
+    if (MoeJsonHelper::HasImageBlock(*((BString*)fHistory.ItemAt(i)))) {
+      firstImageKept = i;
+      imagesKept++;
+    }
+  }
+
   body << "\"messages\":[";
-  for (int32 i = 0; i < fHistory.CountItems(); i++) {
+  for (int32 i = 0; i < count; i++) {
     if (i > 0) body << ",";
-    body << *((BString*)fHistory.ItemAt(i));
+    const BString& entry = *((BString*)fHistory.ItemAt(i));
+    if (i < firstImageKept && MoeJsonHelper::HasImageBlock(entry))
+      body << MoeJsonHelper::StripImageBlocks(entry);
+    else
+      body << entry;
   }
   body << "]}";
 
@@ -501,11 +611,165 @@ MoeClaudeClient::_FetchToolSchemas(void)
     // Need to rename inputSchema -> input_schema
     tools.ReplaceAll("inputSchema", "input_schema");
 
-    return tools;
+    // Keep only the guide-mode tools ("name" is the first key of each
+    // tool object Pippo returns).
+    BStringList all;
+    MoeJsonHelper::SplitObjects(tools, all);
+    BString filtered("[");
+    int32 kept = 0;
+    for (int32 i = 0; i < all.CountStrings(); i++) {
+      BString name = MoeJsonHelper::FindString(all.StringAt(i), "name");
+      if (!_IsGuideModeTool(name.String()))
+        continue;
+      if (kept > 0) filtered << ",";
+      filtered << all.StringAt(i);
+      kept++;
+    }
+    if (kept == 0)
+      return BString();
+    filtered << "," << kPointAtSchema << "]";
+    return filtered;
   } catch (...) {
     fprintf(stderr, "Failed to fetch tool schemas from Pippo\n");
     return BString();
   }
+}
+
+
+void
+MoeClaudeClient::_RememberScreenshot(const BString& mcpResult)
+{
+  if (mcpResult.FindFirst("\"isError\":true") >= 0)
+    return;
+  double ox, oy, sx, sy;
+  if (!_NumberAfterKey(mcpResult, "origin_x", &ox)
+      || !_NumberAfterKey(mcpResult, "origin_y", &oy)
+      || !_NumberAfterKey(mcpResult, "scale_x", &sx)
+      || !_NumberAfterKey(mcpResult, "scale_y", &sy)
+      || sx <= 0 || sy <= 0)
+    return;
+  fShotOriginX = ox;
+  fShotOriginY = oy;
+  fShotScaleX = sx;
+  fShotScaleY = sy;
+  fHasShot = true;
+}
+
+
+// point_at: image pixels of the last screenshot -> screen pixels, then a
+// marker on screen and the bubble moved away from it.
+BString
+MoeClaudeClient::_PointAt(const BString& argsJson, bool* isError)
+{
+  double x, y;
+  BString text;
+  if (!_NumberAfterKey(argsJson, "\"x\"", &x)
+      || !_NumberAfterKey(argsJson, "\"y\"", &y)) {
+    *isError = true;
+    text = "x and y are required";
+  } else {
+    BPoint point(x, y);
+    if (fHasShot) {
+      point.x = fShotOriginX + x * fShotScaleX;
+      point.y = fShotOriginY + y * fShotScaleY;
+    }
+    BRect screen = BScreen().Frame();
+    if (!screen.Contains(point)) {
+      *isError = true;
+      text.SetToFormat("Point (%.0f, %.0f) is outside the screen "
+                       "(%.0f x %.0f)", point.x, point.y,
+                       screen.Width() + 1, screen.Height() + 1);
+    } else {
+      BMessage msg(MOE_POINT_AT);
+      msg.AddPoint("point", point);
+      be_app_messenger.SendMessage(&msg);
+      *isError = false;
+      text.SetToFormat("Marked screen point (%.0f, %.0f)%s", point.x,
+                       point.y, fHasShot ? "" : " (no screenshot taken yet, "
+                       "coordinates used as screen pixels)");
+    }
+  }
+  BString content("[{\"type\":\"text\",\"text\":\"");
+  content << text << "\"}]";
+  return content;
+}
+
+
+BString
+MoeClaudeClient::_McpResultToToolContent(const BString& mcpResult,
+                                         bool* isError)
+{
+  // Convert an MCP tools/call result ({"content":[...],"isError":b})
+  // into the content array of a Claude tool_result block:
+  //   MCP {"type":"text","text":T}
+  //     -> {"type":"text","text":T}
+  //   MCP {"type":"image","data":D,"mimeType":M}
+  //     -> {"type":"image","source":{"type":"base64","media_type":M,"data":D}}
+  // Anything else (JSON-RPC errors, transport errors) is passed as text.
+  *isError = mcpResult.FindFirst("\"isError\":true") >= 0;
+
+  BString blocksJson = MoeJsonHelper::FindArray(mcpResult, "content");
+  BStringList blocks;
+  if (blocksJson.Length() > 0)
+    MoeJsonHelper::SplitObjects(blocksJson, blocks);
+
+  if (blocks.CountStrings() == 0) {
+    if (mcpResult.FindFirst("\"error\"") >= 0)
+      *isError = true;
+    BString text;
+    text << "[{\"type\":\"text\",\"text\":\""
+         << MoeJsonHelper::Escape(mcpResult.String()) << "\"}]";
+    return text;
+  }
+
+  BString content("[");
+  int32 written = 0;
+  for (int32 i = 0; i < blocks.CountStrings(); i++) {
+    const BString& block = blocks.StringAt(i);
+    BString type = MoeJsonHelper::FindString(block, "type");
+
+    BString converted;
+    if (type == "image") {
+      // Copy the base64 payload in one go: FindString() appends char by
+      // char, which is slow on a screenshot of a megabyte or more.
+      // base64 contains no quotes or backslashes.
+      BString data;
+      int32 dataStart = block.FindFirst("\"data\":\"");
+      if (dataStart >= 0) {
+        dataStart += 8;
+        int32 dataEnd = block.FindFirst('"', dataStart);
+        if (dataEnd > dataStart)
+          block.CopyInto(data, dataStart, dataEnd - dataStart);
+      }
+      BString mime = MoeJsonHelper::FindString(block, "mimeType");
+      if (mime.Length() == 0)
+        mime = "image/png";
+      if (data.Length() == 0)
+        continue;
+      // base64 needs no escaping; this exact layout is what
+      // MoeJsonHelper::StripImageBlocks looks for.
+      converted << "{\"type\":\"image\",\"source\":{\"type\":\"base64\","
+                << "\"media_type\":\"" << MoeJsonHelper::Escape(mime.String())
+                << "\",\"data\":\"" << data << "\"}}";
+    } else if (type == "text") {
+      BString text = MoeJsonHelper::FindString(block, "text");
+      converted << "{\"type\":\"text\",\"text\":\""
+                << MoeJsonHelper::Escape(text.String()) << "\"}";
+    } else {
+      // Unknown block type (audio, resource...): keep it readable.
+      converted << "{\"type\":\"text\",\"text\":\""
+                << MoeJsonHelper::Escape(block.String()) << "\"}";
+    }
+
+    if (written > 0) content << ",";
+    content << converted;
+    written++;
+  }
+  content << "]";
+
+  if (written == 0)
+    return BString("[{\"type\":\"text\",\"text\":\"(empty result)\"}]");
+  return content;
 }
 
 
@@ -553,14 +817,31 @@ MoeClaudeClient::_ProcessResponse(const BString& response, BMessenger replyTo)
       progress.AddString("tool", entries[i].name.String());
       replyTo.SendMessage(&progress);
 
-      // Call Pippo
-      BString result = _CallPippoTool(entries[i].name, entries[i].input);
+      // Call Pippo, unless the tool is outside guide mode
+      BString content;
+      bool isError = false;
+      if (entries[i].name == kPointAtTool) {
+        content = _PointAt(entries[i].input, &isError);
+      } else {
+        BString result;
+        if (_IsGuideModeTool(entries[i].name.String())) {
+          result = _CallPippoTool(entries[i].name, entries[i].input);
+          if (entries[i].name == "screenshot"
+              || entries[i].name == "screenshot_region")
+            _RememberScreenshot(result);
+        } else {
+          result = "{\"error\":\"tool not available in guide mode\"}";
+        }
+        content = _McpResultToToolContent(result, &isError);
+      }
 
       if (i > 0) toolResults << ",";
       toolResults << "{\"type\":\"tool_result\","
                   << "\"tool_use_id\":\"" << entries[i].id << "\","
-                  << "\"content\":\"" << MoeJsonHelper::Escape(result.String())
-                  << "\"}";
+                  << "\"content\":" << content;
+      if (isError)
+        toolResults << ",\"is_error\":true";
+      toolResults << "}";
     }
     toolResults << "]";
 
@@ -656,10 +937,13 @@ MoeClaudeClient::_SaveHistory(void)
     return;
 
   // Write as JSON array of message objects
+  // Screenshots are never written to disk: they would make the file
+  // exceed the 256 KB that _LoadHistory accepts, and they may show
+  // private content.
   BString json("[");
   for (int32 i = 0; i < fHistory.CountItems(); i++) {
     if (i > 0) json << ",";
-    json << *((BString*)fHistory.ItemAt(i));
+    json << MoeJsonHelper::StripImageBlocks(*((BString*)fHistory.ItemAt(i)));
   }
   json << "]";
 

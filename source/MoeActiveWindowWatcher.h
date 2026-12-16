@@ -50,6 +50,9 @@ public:
 
   bool IsActive(void) const;
   BRect CurrentFrame(void) const;
+  // The window's tab in screen coordinates; not valid if the window has
+  // no tab (or the decorator does not tell).
+  BRect CurrentTabFrame(void) const;
   const BString &CurrentApp(void) const;
   const BString &CurrentAppName(void) const;
   const BString &CurrentWin(void) const;
@@ -69,6 +72,7 @@ private:
   thread_id mThread;
   BList mObservers;
   BRect mCurrentFrame;
+  BRect mCurrentTabFrame;
   BString mCurrentApp, mCurrentAppName, mCurrentWin;
   bool mIsActive;
 };

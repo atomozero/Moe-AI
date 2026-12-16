@@ -85,6 +85,12 @@ public:
   void FindAnimesMatch(BList *result, const char *prefixMatch);
 
 protected:
+  // True if the screen just outside the window no longer matches what
+  // it was when the background was captured: what is behind the window
+  // has probably changed too (a window was activated, scrolled, moved).
+  bool BackgroundChanged(void);
+  void ComposeBitmap(bool captureScreen = true);
+
   virtual void MouseDown(MoeWindowSlice *slice, 
 			 BPoint point);
   virtual void MouseUp(MoeWindowSlice *slice,
@@ -97,7 +103,7 @@ protected:
 private:
   void AllocSlices(void);
 
-  void ComposeBitmap(bool captureScreen = true);
+  static BBitmap *CaptureSettled(BRect rect);
 
   MoeSurface *mSurface;
   BBitmap *mBackground, *mBitmap;
@@ -105,6 +111,8 @@ private:
   BList mSlices;
   BPoint mPoint;
   BRect mClipping;
+  BBitmap *mRing;      // screen around the window, 1 px wide, at capture
+  BRect mRingRect;
   int32 mShowCount;
 };
 

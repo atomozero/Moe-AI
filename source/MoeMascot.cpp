@@ -34,6 +34,7 @@
 #include <NodeMonitor.h>
 #include <Node.h>
 #include <Message.h>
+#include <Screen.h>
 #include <MessageRunner.h>
 #include <Window.h>
 #include <Application.h>
@@ -67,8 +68,11 @@ MoeMascot::MoeMascot(const entry_ref &ref, MoeSurface *surface)
   , mPrevTargetFrame(-10000, -10000, -10000, -10000)
   , mIsReadyToDrag(false)
   , mIsDragging(false)
+  , mSeatOnBottom(false)
+  , mSlideTimer(NULL)
   , mTrigger(NULL)
   , mWinkTrigger(NULL)
+  , mBackgroundCheck(NULL)
 {
   this->AttachSurface(surface);
   this->InitAttr();
@@ -79,6 +83,15 @@ MoeMascot::MoeMascot(const entry_ref &ref, MoeSurface *surface)
 
   this->Run();
 
+  // What is behind the mascot can change while she sits still (the
+  // window under her loses focus to the chat bubble, scrolls, ...)
+  if (! MoeUtils::IsCompositedDesktop())
+    {
+      BMessage check(MOE_CHECK_BACKGROUND);
+      mBackgroundCheck = new BMessageRunner(BMessenger(this), &check,
+					    1000000);
+    }
+
   MoeActiveWindowWatcher::Watcher()->AddObserver(this);
   this->StartNodeMonitoring();
 }
@@ -88,6 +101,8 @@ MoeMascot::~MoeMascot(void)
 {
   this->EndNodeMonitoring();
   MoeActiveWindowWatcher::Watcher()->RemoveObserver(this);
+  delete mBackgroundCheck;
+  delete mSlideTimer;
   delete mTrigger;
   delete mWinkTrigger;
 }
@@ -154,10 +169,19 @@ MoeMascot::InitAttr(void)
       info.size == sizeof(float))
     node.ReadAttr(MOE_ATTR_X_RATE, B_FLOAT_TYPE, 0, &mXRate, sizeof(float));
 
+  // Without a stored Y_RATE (one is saved when she is dragged), sit her
+  // on the edge at her lap, found in the picture
   if (node.GetAttrInfo(MOE_ATTR_Y_RATE, &info) == B_OK &&
       info.type == B_FLOAT_TYPE &&
       info.size == sizeof(float))
     node.ReadAttr(MOE_ATTR_Y_RATE, B_FLOAT_TYPE, 0, &mYRate, sizeof(float));
+  else
+    {
+      float seated = SeatedYRate(this->Surface()->Bitmap(),
+				 this->Surface()->Bounds());
+      if (seated > 0)
+	mYRate = seated;
+    }
 
   if (node.GetAttrInfo(MOE_ATTR_X_LOCKED, &info) == B_OK &&
       info.type == B_BOOL_TYPE &&
@@ -362,6 +386,17 @@ MoeMascot::SetPrefWin(const BString &data)
 void
 MoeMascot::Redraw(void)
 {
+  if (MoeUtils::IsCompositedDesktop() && ! mIsDragging)
+    {
+      // Nothing behind her to copy: moving her is enough, her picture
+      // does not change (animations redraw themselves)
+      delete mTrigger;
+      mTrigger = NULL;
+      if (this->IsHidden())
+	this->Show();
+      return;
+    }
+
   if (! this->IsHidden())
     {
       this->Hide();
@@ -383,21 +418,156 @@ MoeMascot::Redraw(void)
 }
 
 
+// A sitting character is wide down to her lap and narrow below it,
+// where the legs hang: scanning up from the bottom, the seat is where the
+// silhouette gets clearly wider than the legs. Returns the Y_RATE that
+// puts that line on the edge she sits on, or 0 if the picture does not
+// look like that (standing, or no alpha).
+float
+MoeMascot::SeatedYRate(const BBitmap *bitmap, BRect bounds)
+{
+  if (bitmap == NULL || bitmap->ColorSpace() != B_RGBA32)
+    return 0;
+  int32 w = bounds.IntegerWidth() + 1;
+  int32 h = bounds.IntegerHeight() + 1;
+  if (h < 16)
+    return 0;
+  const uint8 *bits = (const uint8 *)bitmap->Bits();
+  int32 bpr = bitmap->BytesPerRow();
+
+  int32 *width = new int32[h];
+  for (int32 y = 0; y < h; y++)
+    {
+      int32 left = -1, right = -1;
+      const uint8 *row = bits + y * bpr;
+      for (int32 x = 0; x < w; x++)
+	if (row[x * 4 + 3] > 128)
+	  {
+	    if (left < 0)
+	      left = x;
+	    right = x;
+	  }
+      width[y] = left < 0 ? 0 : right - left + 1;
+    }
+
+  // Legs: the typical width of the bottom 15% (skip empty rows)
+  int32 bottom = h - 1;
+  while (bottom > 0 && width[bottom] == 0)
+    bottom--;
+  int32 legRows = std::max((int32)3, h * 15 / 100);
+  int32 legs = 0, n = 0;
+  for (int32 y = bottom; y > bottom - legRows && y >= 0; y--, n++)
+    legs = std::max(legs, width[y]);
+
+  // Up from there, the first 3 rows in a row clearly wider than the legs
+  float rate = 0;
+  int32 run = 0;
+  for (int32 y = bottom - legRows; y > h / 3; y--)
+    {
+      if (width[y] * 10 >= legs * 15)
+	{
+	  if (++run == 3)
+	    {
+	      int32 seat = y + 3;    // first row of the legs
+	      rate = float(bottom + 1 - seat) / h;
+	      break;
+	    }
+	}
+      else
+	run = 0;
+    }
+  delete[] width;
+
+  // A plausible sitting pose hangs between 10% and 60% below the seat
+  return (rate >= 0.10 && rate <= 0.60) ? rate : 0;
+}
+
+
+// Where the mascot sits when she is on top of a window (the default
+// side): on the tab if she is above it, otherwise on the top edge of the
+// window's border. content is the window's content frame, tab its tab
+// (not valid if none). Returns the window frame with its border.
+static BRect
+seat_on_window(BRect content, BRect tab, float centerX, float *seat)
+{
+  float border = 0;
+  bool tabAbove = tab.IsValid() && tab.bottom < content.top
+    && content.top - tab.bottom <= 20;
+  if (tabAbove)
+    border = content.top - tab.bottom;
+  BRect outer = content.InsetByCopy(-border, -border);
+
+  *seat = outer.top;
+  if (tabAbove && centerX >= tab.left && centerX <= tab.right)
+    *seat = tab.top;
+  return outer;
+}
+
+
+static bool
+is_parked(BRect frame)
+{
+  return frame.left <= -10000 && frame.top <= -10000;
+}
+
+
 void
 MoeMascot::MoveToPrefered(void)
 {
   BPoint point;
   BRect frame(this->Frame());
   MoeActiveWindowWatcher *watcher = MoeActiveWindowWatcher::Watcher();
+  BString app, win;
 
   watcher->Lock();
+  app = watcher->CurrentApp();
+  win = watcher->CurrentWin();
   if (watcher->IsActive() &&
       (mPrefApp.Length() == 0 || mPrefApp == watcher->CurrentApp()) &&
       (mPrefWin.Length() == 0 || mPrefWin == watcher->CurrentWin()))
-    mTargetFrame = watcher->CurrentFrame();
+    {
+      mTargetFrame = watcher->CurrentFrame();
+      mTargetTab = watcher->CurrentTabFrame();
+    }
   else
-    mTargetFrame.Set(-10000, -10000, -10000, -10000);
+    {
+      mTargetFrame.Set(-10000, -10000, -10000, -10000);
+      mTargetTab = BRect();
+    }
   watcher->Unlock();
+
+  if (mSide == MOE_LEFT_TOP_RIGHT_BOTTOM && ! is_parked(mTargetFrame))
+    {
+      // Sitting on top of the window: X_RATE moves her along the top
+      // edge of the window (border included), Y_RATE is how much of
+      // her hangs below what she sits on (the tab or the border).
+      float w = frame.Width(), h = frame.Height();
+      float seat;
+      BRect outer = seat_on_window(mTargetFrame, mTargetTab,
+				   mTargetFrame.left + w / 2, &seat);
+      float room = outer.Width() - w;
+      point.x = room >= 0 ? outer.left + mXRate * room
+			  : outer.left + room / 2;   // narrow window: centered
+      seat_on_window(mTargetFrame, mTargetTab, point.x + w / 2, &seat);
+      point.y = seat - (1 - mYRate) * h;
+
+      // No room above the window (maximized, or at the top of the
+      // screen): sit on its bottom edge instead, legs hanging below it,
+      // off screen if the window reaches the bottom of the screen.
+      BRect screen = BScreen().Frame();
+      mSeatOnBottom = point.y < screen.top;
+      if (mSeatOnBottom)
+	point.y = outer.bottom - (1 - mYRate) * h;
+
+      point.x = std::max(screen.left, std::min(point.x, screen.right - w));
+      point.y = std::max(screen.top, point.y);
+      if (! mSeatOnBottom)
+	point.y = std::min(point.y, screen.bottom - h);
+      point.x = floorf(point.x + 0.5f);
+      point.y = floorf(point.y + 0.5f);
+    }
+  else
+    {
 
   MoeRectTransformer frameAccessor(&frame, mSide),
     targetAccessor(&mTargetFrame, mSide);
@@ -409,6 +579,38 @@ MoeMascot::MoveToPrefered(void)
     int(targetAccessor.Top() - 
 	targetAccessor.YSign() * ((targetAccessor.YSign() > 0) - mYRate) *
 	frameAccessor.Height());
+    }
+
+  // Same window resized (or her seat changed): slide there. A window
+  // that is only moved keeps her on it without lag, and on another
+  // window she jumps. Without a compositor every step would need a new
+  // copy of the background, so she jumps too.
+  bool sameWindow = app == mLastApp && win == mLastWin
+    && ! is_parked(mTargetFrame) && ! is_parked(mLastTarget);
+  bool resized = mTargetFrame.Width() != mLastTarget.Width()
+    || mTargetFrame.Height() != mLastTarget.Height();
+  bool moved = mTargetFrame.LeftTop() != mLastTarget.LeftTop();
+  bool slide = sameWindow && (resized || ! moved)
+    && MoeUtils::IsCompositedDesktop()
+    && ! this->IsHidden() && ! mIsDragging;
+  mLastApp = app;
+  mLastWin = win;
+  mLastTarget = mTargetFrame;
+
+  if (slide && point != frame.LeftTop())
+    {
+      mSlideTarget = point;
+      if (mSlideTimer == NULL)
+	{
+	  BMessage step(MOE_SLIDE_STEP);
+	  mSlideTimer = new BMessageRunner(BMessenger(this), &step, 40000);
+	  this->SlideStep();
+	}
+      return;
+    }
+
+  delete mSlideTimer;
+  mSlideTimer = NULL;
 
   if (point != frame.LeftTop() ||
       this->IsHidden())
@@ -417,7 +619,41 @@ MoeMascot::MoveToPrefered(void)
       this->MoveTo(point);
     }
 
-  // Notify bubble window to follow the mascot
+  this->NotifyBubble();
+}
+
+
+void
+MoeMascot::SlideStep(void)
+{
+  BPoint now = this->Frame().LeftTop();
+  BPoint delta = mSlideTarget - now;
+  if (fabsf(delta.x) <= 1 && fabsf(delta.y) <= 1)
+    {
+      delete mSlideTimer;
+      mSlideTimer = NULL;
+      if (delta != B_ORIGIN)
+	this->MoveTo(mSlideTarget);
+    }
+  else
+    {
+      // A third of the way each step: fast at first, then easing in
+      BPoint step(delta.x / 3, delta.y / 3);
+      if (fabsf(step.x) < 1 && delta.x != 0)
+	step.x = delta.x > 0 ? 1 : -1;
+      if (fabsf(step.y) < 1 && delta.y != 0)
+	step.y = delta.y > 0 ? 1 : -1;
+      this->MoveTo(BPoint(floorf(now.x + step.x + 0.5f),
+			  floorf(now.y + step.y + 0.5f)));
+    }
+  this->NotifyBubble();
+}
+
+
+void
+MoeMascot::NotifyBubble(void)
+{
+  // The chat bubble follows the mascot
   MoeBubbleWindow* bubble = MoeBubbleWindow::WindowIfExists();
   if (bubble != NULL) {
     BMessage bubbleMsg(MOE_BUBBLE_REPOSITION);
@@ -496,6 +732,7 @@ MoeMascot::MouseDown(MoeWindowSlice *slice,
   mOffset = point - this->Frame().LeftTop();
   mIsReadyToDrag = true;
   mPrevTargetFrame = mTargetFrame;
+  mPrevTargetTab = mTargetTab;
 }
 
 
@@ -541,6 +778,27 @@ MoeMascot::MouseUp(MoeWindowSlice *slice,
     targetAccessor(&mPrevTargetFrame, mSide);
   MoePointTransformer pointAccessor(&point, mSide);
   float width, xrate, yrate;
+
+  if (mSide == MOE_LEFT_TOP_RIGHT_BOTTOM && ! is_parked(mPrevTargetFrame))
+    {
+      // The inverse of MoveToPrefered(), with the same seat
+      float w = frame.Width(), h = frame.Height();
+      float seat;
+      BRect outer = seat_on_window(mPrevTargetFrame, mPrevTargetTab,
+				   point.x + w / 2, &seat);
+      if (mSeatOnBottom)
+	seat = outer.bottom;
+      float room = outer.Width() - w;
+      xrate = mIsXLocked || room <= 0 ? mXRate
+	: std::max(0.0f, std::min(1.0f, (point.x - outer.left) / room));
+      yrate = mIsYLocked ? mYRate
+	: std::max(0.0f, std::min(1.0f, 1 + (point.y - seat) / h));
+
+      BMessage msg(MOE_RATE_MODIFIED);
+      msg.AddPoint("data", BPoint(xrate, yrate));
+      this->PostMessage(&msg);
+      return;
+    }
 
   if (mIsXLocked)
     xrate = mXRate;
@@ -593,6 +851,16 @@ MoeMascot::MessageReceived(BMessage *msg)
 
     case MOE_WINDOW_REDRAW:
       this->Redraw();
+      break;
+
+    case MOE_SLIDE_STEP:
+      if (mSlideTimer != NULL)
+	this->SlideStep();
+      break;
+
+    case MOE_CHECK_BACKGROUND:
+      if (! mIsDragging && this->BackgroundChanged())
+	this->Redraw();
       break;
 
     case MOE_WINDOW_SHOW:

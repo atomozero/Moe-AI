@@ -75,9 +75,9 @@ struct ModelInfo {
 };
 
 static const ModelInfo kModels[] = {
-  { "Claude Sonnet 4", "claude-sonnet-4-20250514" },
-  { "Claude Opus 4",   "claude-opus-4-20250514" },
-  { "Claude Haiku 3.5","claude-haiku-4-5-20251001" },
+  { "Claude Sonnet 5.5", "claude-sonnet-5-5" },
+  { "Claude Opus 5.5",   "claude-opus-5-5" },
+  { "Claude Haiku 5.5",  "claude-haiku-5-5" },
 };
 static const int32 kModelCount = 3;
 
@@ -680,7 +680,7 @@ MoeSettingsWindow::_LoadSettings(void)
   path.SetTo(MOE_CONFIG_DIRECTORY);
   path << "claude_model";
   BFile modelFile(path.String(), B_READ_ONLY);
-  BString currentModel("claude-sonnet-4-20250514");
+  BString currentModel("claude-sonnet-5-5");
   if (modelFile.InitCheck() == B_OK) {
     off_t size;
     modelFile.GetSize(&size);

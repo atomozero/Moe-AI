@@ -34,6 +34,7 @@
 
 
 class BMessageRunner;
+class BBitmap;
 
 
 class MoeMascot : public MoeWindow
@@ -83,6 +84,7 @@ private:
   void EndNodeMonitoring(void);
 
   void Wink(void);
+  static float SeatedYRate(const BBitmap *bitmap, BRect bounds);
   void WinkDone(void);
 
   entry_ref mEntry;
@@ -92,10 +94,21 @@ private:
   bool mIsXLocked, mIsYLocked;
   BString mPrefApp, mPrefWin;
   BRect mTargetFrame, mPrevTargetFrame;
+  BRect mTargetTab, mPrevTargetTab;
   BPoint mOffset;
   bool mIsReadyToDrag, mIsDragging;
+  bool mSeatOnBottom;     // on the window's bottom edge: no room above
+
+  // Sliding along the edge when the window is resized
+  void SlideStep(void);
+  void NotifyBubble(void);
+  BMessageRunner *mSlideTimer;
+  BPoint mSlideTarget;
+  BRect mLastTarget;
+  BString mLastApp, mLastWin;
   BMessageRunner *mTrigger;
   BMessageRunner *mWinkTrigger;
+  BMessageRunner *mBackgroundCheck;
 };
 
 

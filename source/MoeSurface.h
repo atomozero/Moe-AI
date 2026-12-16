@@ -43,6 +43,7 @@ public:
 
   int32 CountRects(void);
   BRect RectAt(int32 index);
+  BRect RegionFrame(void);
   const BBitmap *Bitmap(void) const;
   BRect Bounds(void) const;
 

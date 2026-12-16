@@ -139,6 +139,13 @@ MoeSurface::CountRects(void)
 
 
 BRect
+MoeSurface::RegionFrame(void)
+{
+  return mRegion.Frame();
+}
+
+
+BRect
 MoeSurface::RectAt(int32 index)
 {
   return mRegion.RectAt(index);

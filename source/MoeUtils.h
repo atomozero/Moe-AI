@@ -42,6 +42,13 @@ public:
   static void MapBitmap(BBitmap *dist, const BBitmap *src,
 			const BRect *srcRect = NULL);
   static int32 Rand(int32 max);
+
+  // RenkuOS: on a composited desktop a window with this flag shows what
+  // is behind it through the pixels it leaves clear, and lets clicks on
+  // them through. Returns the flag to add to a window, or 0 where there
+  // is no such thing (plain Haiku, or the compositor is off).
+  static uint32 TransparentWindowFlag(void);
+  static bool IsCompositedDesktop(void);
   static float Rand(void);
 };
 

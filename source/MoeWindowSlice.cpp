@@ -29,6 +29,7 @@
 #include <MessageQueue.h>
 #include <Window.h>
 #include "MoeWindow.h"
+#include "MoeUtils.h"
 #include "MoeWindowSlice.h"
 
 
@@ -47,7 +48,8 @@ MoeWindowSlice::MoeWindowSlice(MoeWindow *owner,
 		name,
 		B_NO_BORDER_WINDOW_LOOK,
 		B_FLOATING_ALL_WINDOW_FEEL,
-		B_AVOID_FOCUS | B_WILL_ACCEPT_FIRST_CLICK);
+		B_AVOID_FOCUS | B_WILL_ACCEPT_FIRST_CLICK
+		| MoeUtils::TransparentWindowFlag());
   aWindow->SetSizeLimits(0, 10000, 0, 10000);
   aWindow->AddChild(this);
   aWindow->Run();

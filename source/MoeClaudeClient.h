@@ -50,7 +50,10 @@ private:
   BString _CallClaudeApi(const BString& requestBody);
   BString _CallPippoTool(const BString& toolName, const BString& argsJson);
   BString _FetchToolSchemas(void);
+  BString _McpResultToToolContent(const BString& mcpResult, bool* isError);
   void    _ProcessResponse(const BString& response, BMessenger replyTo);
+  BString _PointAt(const BString& argsJson, bool* isError);
+  void    _RememberScreenshot(const BString& mcpResult);
   void    _AddToHistory(const char* role, const char* contentJson);
   void    _TrimHistory(void);
   void    _SaveHistory(void);
@@ -66,8 +69,17 @@ private:
   bigtime_t fToolSchemasFetchedAt;
   int32   fToolLoopCount;
 
+  // Geometry of the last screenshot, to turn image pixels into screen
+  // pixels: screen = origin + image * scale
+  bool    fHasShot;
+  float   fShotOriginX, fShotOriginY;
+  float   fShotScaleX, fShotScaleY;
+
   static const int32 kMaxHistoryPairs = 20;
   static const int32 kMaxToolLoopIterations = 10;
+  // Screenshots are large: only the most recent messages that carry
+  // images are sent with them, older ones get a text placeholder.
+  static const int32 kMaxImageMessages = 2;
 };
 
 

@@ -25,6 +25,7 @@
 
 
 #include <cstring>
+#include <cstdlib>
 #include <algorithm>
 #include <String.h>
 #include <Message.h>
@@ -36,6 +37,7 @@
 #include "MoeSurface.h"
 #include "MoeAnime.h"
 #include "MoeWindowSlice.h"
+#include "MoeUtils.h"
 #include "MoeWindow.h"
 
 
@@ -79,6 +81,7 @@ MoeWindow::MoeWindow(const char *name)
   , mBackground(NULL)
   , mBitmap(NULL)
   , mPoint(-10000, -10000)
+  , mRing(NULL)
   , mShowCount(-1)
 {
 }
@@ -87,6 +90,7 @@ MoeWindow::MoeWindow(const char *name)
 MoeWindow::~MoeWindow(void)
 {
   delete mBackground;
+  delete mRing;
   delete mBitmap;
   delete mSurface;
 }
@@ -112,7 +116,11 @@ MoeWindow::AllocSlices(void)
 {
   int32 i, objSize, curSize;
 
-  objSize = mSurface->CountRects();
+  // The slices cut the mascot's shape out of rectangular windows. With a
+  // compositor a transparent window does that by itself: one window is
+  // enough, and moves in one piece.
+  bool single = MoeUtils::IsCompositedDesktop();
+  objSize = single ? 1 : mSurface->CountRects();
   curSize = mSlices.CountItems();
 
   for (i = curSize; i < objSize; i++)
@@ -133,7 +141,8 @@ MoeWindow::AllocSlices(void)
     mSlices.RemoveItems(objSize, curSize - objSize);
 
   for (i = 0; i < objSize; i++)
-    this->SliceAt(i)->SetFrame(mSurface->RectAt(i));
+    this->SliceAt(i)->SetFrame(single ? mSurface->RegionFrame()
+			       : mSurface->RectAt(i));
 }
 
 
@@ -154,7 +163,10 @@ MoeWindow::AttachSurface(MoeSurface *surface)
 
   mSurface = surface;
 
-  mBitmap = new BBitmap(mSurface->Bitmap()->Bounds(), B_RGB32, true);
+  // With a transparent window the alpha goes to the screen as it is
+  mBitmap = new BBitmap(mSurface->Bitmap()->Bounds(),
+			MoeUtils::IsCompositedDesktop() ? B_RGBA32 : B_RGB32,
+			true);
   mOffscreenView = new BView(mSurface->Bounds(), "", 0, B_WILL_DRAW);
   mBitmap->Lock();
   mBitmap->AddChild(mOffscreenView);
@@ -229,6 +241,25 @@ MoeWindow::ComposeBitmap(bool captureScreen)
   BRect bounds;
   int32 i;
 
+  if (MoeUtils::IsCompositedDesktop())
+    {
+      // The compositor shows what is behind: just the mascot, with its
+      // alpha, drawn with B_OP_COPY so that the alpha is kept.
+      mClipping = mSurface->Bounds().OffsetToSelf(mPoint) & BScreen().Frame();
+      mBitmap->Lock();
+      mOffscreenView->SetDrawingMode(B_OP_COPY);
+      mOffscreenView->DrawBitmap(mSurface->Bitmap());
+      for (int32 j = 1; j < this->CountHandlers(); j++)
+	{
+	  MoeAnime *anime = dynamic_cast<MoeAnime*>(this->HandlerAt(j));
+	  if (anime)
+	    anime->Draw(mOffscreenView);
+	}
+      mOffscreenView->Sync();
+      mBitmap->Unlock();
+      return;
+    }
+
   if (captureScreen)
     {
       delete mBackground;
@@ -240,10 +271,17 @@ MoeWindow::ComposeBitmap(bool captureScreen)
       if (! mClipping.IsValid())
 	return;
 
-      BScreen().GetBitmap(&mBackground, false, &mClipping);
+      mBackground = CaptureSettled(mClipping);
+
+      // Remember the 1 px frame around the window, see BackgroundChanged()
+      delete mRing;
+      mRing = NULL;
+      mRingRect = bounds.InsetByCopy(-1, -1) & BScreen().Frame();
+      if (mRingRect.IsValid())
+	BScreen().GetBitmap(&mRing, false, &mRingRect);
     }
 
-  if (! mClipping.IsValid())
+  if (! mClipping.IsValid() || mBackground == NULL)
     return;
 
   mBitmap->Lock();
@@ -265,6 +303,97 @@ MoeWindow::ComposeBitmap(bool captureScreen)
   mOffscreenView->SetDrawingMode(B_OP_ALPHA);
   mOffscreenView->DrawBitmap(&buf);
   mBitmap->Unlock();
+}
+
+
+static bool
+SameBits(const BBitmap *a, const BBitmap *b)
+{
+  return a->BitsLength() == b->BitsLength()
+    && memcmp(a->Bits(), b->Bits(), a->BitsLength()) == 0;
+}
+
+
+// Copies the screen under a window that was just hidden. The windows
+// below repaint asynchronously (on a slow machine that takes well over
+// the redraw interval), so wait until two copies in a row are the same.
+// Without this the copy may show half-drawn windows (missing text,
+// blank panels) around the mascot.
+BBitmap *
+MoeWindow::CaptureSettled(BRect rect)
+{
+  const bigtime_t kStep = 50000;
+  const int32 kMaxTries = 8;      // at most about half a second
+
+  snooze(kStep);
+  BBitmap *prev = NULL;
+  for (int32 i = 0; i < kMaxTries; i++)
+    {
+      BBitmap *cur = NULL;
+      if (BScreen().GetBitmap(&cur, false, &rect) != B_OK || cur == NULL)
+	{
+	  delete cur;
+	  return prev;
+	}
+      if (prev != NULL && SameBits(prev, cur))
+	{
+	  delete prev;
+	  return cur;
+	}
+      delete prev;
+      prev = cur;
+      snooze(kStep);
+    }
+  return prev;
+}
+
+
+bool
+MoeWindow::BackgroundChanged(void)
+{
+  if (mRing == NULL || this->IsHidden())
+    return false;
+  if (mRingRect != (mSurface->Bounds().OffsetToSelf(mPoint)
+		    .InsetByCopy(-1, -1) & BScreen().Frame()))
+    return false;	// moved: a redraw is on its way anyway
+
+  BBitmap *now = NULL;
+  if (BScreen().GetBitmap(&now, false, &mRingRect) != B_OK || now == NULL)
+    {
+      delete now;
+      return false;
+    }
+
+  // Compare only the outermost pixels; inside is the mascot itself
+  int32 changed = 0, total = 0;
+  if (now->BitsLength() == mRing->BitsLength()
+      && (now->ColorSpace() == B_RGB32 || now->ColorSpace() == B_RGBA32))
+    {
+      int32 w = mRingRect.IntegerWidth() + 1;
+      int32 h = mRingRect.IntegerHeight() + 1;
+      int32 bpr = now->BytesPerRow();
+      const uint8 *a = (const uint8 *)mRing->Bits();
+      const uint8 *b = (const uint8 *)now->Bits();
+      for (int32 y = 0; y < h; y++)
+	{
+	  bool edgeRow = (y == 0 || y == h - 1);
+	  for (int32 x = 0; x < w; x += edgeRow ? 1 : w - 1)
+	    {
+	      const uint8 *p = a + y * bpr + x * 4;
+	      const uint8 *q = b + y * bpr + x * 4;
+	      int32 d = abs(p[0] - q[0]) + abs(p[1] - q[1]) + abs(p[2] - q[2]);
+	      total++;
+	      if (d > 30)
+		changed++;
+	      if (w == 1)
+		break;
+	    }
+	}
+    }
+  delete now;
+
+  // A few pixels (a clock, a blinking cursor) are not worth a redraw
+  return changed >= 12 && changed * 100 >= total * 8;
 }
 
 

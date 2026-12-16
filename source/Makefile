@@ -50,6 +50,7 @@ SRCS=	MoeForwardFilter.cpp \
 	MoeBubbleWindow.cpp \
 	MoeClaudeClient.cpp \
 	MoeSettingsWindow.cpp \
+	MoePointerMarker.cpp \
 	MoeApplication.cpp
 
 #	specify the resource files to use

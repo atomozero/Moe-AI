@@ -312,3 +312,64 @@ MoeJsonHelper::ExtractToolUseEntries(const BString& json,
 
   return count;
 }
+
+
+int32
+MoeJsonHelper::SplitObjects(const BString& arrayJson, BStringList& out)
+{
+  int32 count = 0;
+  for (int32 i = 0; i < arrayJson.Length(); i++) {
+    char c = arrayJson[i];
+    if (c == '"') {
+      i = _SkipJsonString(arrayJson, i + 1) - 1;
+      continue;
+    }
+    if (c != '{')
+      continue;
+
+    int32 end = _FindMatchingClose(arrayJson, i + 1, '{', '}');
+    BString obj;
+    arrayJson.CopyInto(obj, i, end - i);
+    out.Add(obj);
+    count++;
+    i = end - 1;
+  }
+  return count;
+}
+
+
+static const char* kImageBlockPrefix = "{\"type\":\"image\",\"source\":";
+
+
+bool
+MoeJsonHelper::HasImageBlock(const BString& json)
+{
+  return json.FindFirst(kImageBlockPrefix) >= 0;
+}
+
+
+BString
+MoeJsonHelper::StripImageBlocks(const BString& json)
+{
+  // Image blocks are written by MoeClaudeClient in exactly this compact
+  // form, so a prefix match is enough to find them.
+  static const char* kPlaceholder =
+    "{\"type\":\"text\",\"text\":\"[screenshot omitted]\"}";
+
+  BString result;
+  int32 pos = 0;
+  while (pos < json.Length()) {
+    int32 start = json.FindFirst(kImageBlockPrefix, pos);
+    if (start < 0) {
+      BString tail;
+      json.CopyInto(tail, pos, json.Length() - pos);
+      result << tail;
+      break;
+    }
+    BString head;
+    json.CopyInto(head, pos, start - pos);
+    result << head << kPlaceholder;
+    pos = _FindMatchingClose(json, start + 1, '{', '}');
+  }
+  return result;
+}

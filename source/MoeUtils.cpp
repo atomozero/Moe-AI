@@ -24,6 +24,7 @@
 //
 
 
+#include <dlfcn.h>
 #include <cstdlib>
 #include <View.h>
 #include "MoeUtils.h"
@@ -192,3 +193,34 @@ MoeUtils::Rand(int32 max)
 
 
 
+
+
+// B_TRANSPARENT_WINDOW in RenkuOS's <Window.h>; not in Haiku's headers.
+static const uint32 kTransparentWindow = 0x80000000;
+
+
+bool
+MoeUtils::IsCompositedDesktop(void)
+{
+  // The answer does not change while app_server runs. The function only
+  // exists in RenkuOS's libbe, so look it up instead of linking to it.
+  static int32 sComposited = -1;
+  if (sComposited < 0)
+    {
+      bool (*composited)(void) = NULL;
+      void *libbe = dlopen("libbe.so", RTLD_LAZY);
+      if (libbe != NULL)
+	composited = (bool (*)(void))dlsym(libbe, "is_composited_desktop");
+      sComposited = (composited != NULL && composited()) ? 1 : 0;
+      if (getenv("MOE_NO_TRANSPARENCY") != NULL)
+	sComposited = 0;
+    }
+  return sComposited == 1;
+}
+
+
+uint32
+MoeUtils::TransparentWindowFlag(void)
+{
+  return IsCompositedDesktop() ? kTransparentWindow : 0;
+}

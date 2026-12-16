@@ -135,6 +135,13 @@ MoeActiveWindowWatcher::CurrentFrame(void) const
 }
 
 
+BRect
+MoeActiveWindowWatcher::CurrentTabFrame(void) const
+{
+  return mCurrentTabFrame;
+}
+
+
 const BString &
 MoeActiveWindowWatcher::CurrentApp(void) const
 {
@@ -293,6 +300,24 @@ get_window_state(window_info *winInfo, bool *active, BRect *frame)
 }
    
 
+// The "TabFrame" scripting property (Haiku and RenkuOS): where the
+// window's tab is on screen.
+static bool
+get_tab_frame(window_info *winInfo, BRect *tab)
+{
+  BMessenger win;
+  win._SetTo(winInfo->team, winInfo->client_port, winInfo->client_token);
+  BMessage msg(B_GET_PROPERTY), reply;
+  msg.AddSpecifier("TabFrame");
+  if (win.SendMessage(&msg, &reply, TIMEOUT, TIMEOUT) != B_OK
+      || reply.what != B_REPLY
+      || reply.FindRect("result", tab) != B_OK
+      || ! tab->IsValid())
+    return false;
+  return true;
+}
+
+
 static inline BRect
 window_info_to_rect(window_info *info)
 {
@@ -319,6 +344,27 @@ is_beos_decorated(int32 diff)
 }
 
 
+// Polling costs CPU in Moe, the registrar and app_server, so poll fast
+// only while something changes, and slowly when everything is still.
+static bigtime_t sLastChange = 0;
+
+static void
+note_change(void)
+{
+  sLastChange = system_time();
+}
+
+static void
+poll_pause(void)
+{
+  const bigtime_t kIdleInterval = 150000;
+  const bigtime_t kFastPeriod = 1000000;   // stay fast this long
+  bigtime_t fast = MoeProperty::Property()->GetPollingInterval();
+  bool recent = system_time() - sLastChange < kFastPeriod;
+  ::snooze(recent ? fast : std::max(fast, kIdleInterval));
+}
+
+
 void
 MoeActiveWindowWatcher::TaskLoop(void)
 {
@@ -329,7 +375,7 @@ MoeActiveWindowWatcher::TaskLoop(void)
       window_info *win, *active_win;
       
       while (! (active_win = ::get_active_window()))
-	::snooze(MoeProperty::Property()->GetPollingInterval());
+	poll_pause();
 
       bool active;
       BRect prevFrame;
@@ -339,7 +385,7 @@ MoeActiveWindowWatcher::TaskLoop(void)
 	  ! active)
 	{
 	  free(active_win);
-	  ::snooze(MoeProperty::Property()->GetPollingInterval());
+	  poll_pause();
 	  continue;
 	}
 
@@ -349,9 +395,20 @@ MoeActiveWindowWatcher::TaskLoop(void)
       prevFrame = window_info_to_rect(active_win);
       prevFrame.top += diff;
 
+      // The tab, kept relative to the frame: it moves with the window,
+      // and is asked for again when the window is resized and now and
+      // then (a new title changes its width).
+      BRect tab, tabOffset;
+      bool hasTab = ::get_tab_frame(active_win, &tab);
+      if (hasTab)
+	tabOffset = tab.OffsetByCopy(-prevFrame.left, -prevFrame.top);
+      bigtime_t lastTabCheck = system_time();
+      note_change();
+
       sLocker.Lock();
       mIsActive = true;
       mCurrentFrame = prevFrame;
+      mCurrentTabFrame = hasTab ? tab : BRect();
       mCurrentApp = sAppInfo.signature;
       mCurrentAppName = sAppInfo.ref.name;
       mCurrentWin = active_win->name;
@@ -369,7 +426,7 @@ MoeActiveWindowWatcher::TaskLoop(void)
 	      be_roster->GetActiveAppInfo(&sAppInfo);
 	      if (strcmp(sAppInfo.signature, MOE_APP_SIGNATURE) == 0)
 		{
-		  ::snooze(MoeProperty::Property()->GetPollingInterval());
+		  poll_pause();
 		  continue;
 		}
 	      break;
@@ -384,21 +441,43 @@ MoeActiveWindowWatcher::TaskLoop(void)
 	  BRect frame = window_info_to_rect(win);
 	  frame.top += diff;
 
-	  if (frame != prevFrame)
+	  bool resized = frame.Width() != prevFrame.Width()
+	    || frame.Height() != prevFrame.Height();
+	  bool tabChanged = false;
+	  if (resized || system_time() - lastTabCheck >= 500000)
 	    {
+	      lastTabCheck = system_time();
+	      BRect newTab, newOffset;
+	      bool newHasTab = ::get_tab_frame(win, &newTab);
+	      if (newHasTab)
+		newOffset = newTab.OffsetByCopy(-frame.left, -frame.top);
+	      if (newHasTab != hasTab || newOffset != tabOffset)
+		{
+		  tabChanged = true;
+		  hasTab = newHasTab;
+		  tabOffset = newOffset;
+		}
+	    }
+
+	  if (frame != prevFrame || tabChanged)
+	    {
+	      note_change();
 	      prevFrame = frame;
 	      sLocker.Lock();
 	      mCurrentFrame = frame;
+	      mCurrentTabFrame = hasTab
+		? tabOffset.OffsetByCopy(frame.left, frame.top) : BRect();
 	      this->NotifyWatcher();
 	      sLocker.Unlock();
 	    }
 
 	  free (win);
 
-	  ::snooze(MoeProperty::Property()->GetPollingInterval());
+	  poll_pause();
 	}
       
       free(active_win);
+      note_change();
 
       sLocker.Lock();
       mIsActive = false;

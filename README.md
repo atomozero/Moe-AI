@@ -19,7 +19,7 @@ Moe-AI is a cute mascot that lives on your active window. But unlike the origina
 | Feature | Description |
 |---------|-------------|
 | Speech Bubble Chat | Double-click the mascot to chat. Minimal, clean UI |
-| Claude AI | Sonnet 4, Opus 4, or Haiku 3.5 models |
+| Claude AI | Sonnet 5.5, Opus 5.5, or Haiku 5.5 models; screenshots from Pippo are sent as images |
 | System Control | Launch apps, manage files, query system info via [Pippo MCP](https://github.com/atomozero/pippo) |
 | Text-to-Speech | Piper neural voices (natural) or espeak (fast) |
 | Smart Positioning | Bubble positions itself around the mascot automatically |
@@ -112,7 +112,7 @@ You can use any PNG image as a mascot. Transparent backgrounds work best.
 | Setting | Description | Default |
 |---------|-------------|---------|
 | API Key | Claude API key | *(none)* |
-| Model | Claude model to use | Sonnet 4 |
+| Model | Claude model to use | Sonnet 5.5 |
 | MCP URL | Pippo MCP server | `http://127.0.0.1:2607/mcp` |
 | System prompt | Moe's personality | Built-in prompt |
 

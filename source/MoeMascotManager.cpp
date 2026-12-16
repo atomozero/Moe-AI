@@ -165,7 +165,9 @@ MoeMascotManager::Open(const entry_ref &entry)
       (reinterpret_cast<MoeAnime*>(animes.ItemAt(i))->Frame());
 
 
-  while (this->SumSlices() + surface->CountRects() > 
+  // One window per mascot with a compositor, one per slice without
+  while (this->SumSlices()
+	 + (MoeUtils::IsCompositedDesktop() ? 1 : surface->CountRects()) > 
 	 std::max(mMaxWindowNum, this->CountMascots() + 1))
     {
       this->CellReduction();

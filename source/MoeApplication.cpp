@@ -49,6 +49,7 @@
 #include "MoeAppUtils.h"
 #include "MoeActiveWindowWatcher.h"
 #include "MoeBubbleWindow.h"
+#include "MoePointerMarker.h"
 #include "MoeClaudeClient.h"
 #include "MoeSettingsWindow.h"
 
@@ -332,6 +333,20 @@ MoeApplication::MessageReceived(BMessage *msg)
 	}
 
 	this->PostMessage(MOE_EXAMINE_QUIT_REQUESTED);
+	break;
+      }
+
+    case MOE_POINT_AT:
+      {
+	// From the point_at tool (or hey, for testing): mark the point and
+	// keep the chat bubble away from it
+	BPoint point;
+	if (msg->FindPoint("point", &point) == B_OK) {
+	  MoePointerMarker::Marker()->ShowAt(point);
+	  MoeBubbleWindow* bubble = MoeBubbleWindow::WindowIfExists();
+	  if (bubble != NULL)
+	    bubble->SetAvoidPoint(point);
+	}
 	break;
       }
 
