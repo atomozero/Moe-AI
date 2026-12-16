@@ -86,7 +86,7 @@ static const char* kGuideModePrompt =
   " You are in guide mode: you can look at the screen with the screenshot "
   "tool and read information, but you cannot click, type or change "
   "anything. When the user asks how to do something, take a screenshot "
-  "if it helps (prefer format jpeg), then show them where to click with "
+  "if it helps, then show them where to click with "
   "the point_at tool, using pixel coordinates in that screenshot, and "
   "name the element in your answer. Guide one step at a time.";
 
@@ -347,9 +347,21 @@ MoeClaudeClient::MessageReceived(BMessage* msg)
         fToolSchemasFetchedAt = now;
       }
 
-      // Add user message to history
+      // Add user message to history, with what the user is looking at
+      // (here and not in the system prompt, which must not change)
+      BString context;
+      MoeActiveWindowWatcher* watcher = MoeActiveWindowWatcher::Watcher();
+      watcher->Lock();
+      if (watcher->IsActive()) {
+        context << "[The user is currently using: "
+                << watcher->CurrentAppName()
+                << " (window: " << watcher->CurrentWin() << ")]\n";
+      }
+      watcher->Unlock();
+
       BString userContentJson;
       userContentJson << "[{\"type\":\"text\",\"text\":\""
+                      << MoeJsonHelper::Escape(context.String())
                       << MoeJsonHelper::Escape(userText) << "\"}]";
       _AddToHistory("user", userContentJson.String());
 
@@ -403,17 +415,10 @@ _IsTtsEnabled(void)
 BString
 MoeClaudeClient::_BuildRequestBody(const char* /*userText*/)
 {
+  // The system prompt must stay the same from one request to the next,
+  // or the prompt cache cannot be used: what changes (the active
+  // window) goes into the user message instead, see MOE_CLAUDE_REQUEST.
   BString systemPrompt(fSystemPrompt);
-
-  // Add current window context
-  MoeActiveWindowWatcher* watcher = MoeActiveWindowWatcher::Watcher();
-  watcher->Lock();
-  if (watcher->IsActive()) {
-    systemPrompt << " The user is currently using: "
-                 << watcher->CurrentAppName()
-                 << " (window: " << watcher->CurrentWin() << ").";
-  }
-  watcher->Unlock();
 
   if (fToolSchemas.Length() > 0)
     systemPrompt << kGuideModePrompt;
@@ -426,35 +431,25 @@ MoeClaudeClient::_BuildRequestBody(const char* /*userText*/)
   }
 
   BString body;
+  // Automatic prompt caching: the conversation so far is read from the
+  // cache on the next request (every step of a tool loop), so it is
+  // faster and cheaper. Screenshots make the prefix large.
   body << "{\"model\":\"" << fModel << "\","
        << "\"max_tokens\":4096,"
+       << "\"cache_control\":{\"type\":\"ephemeral\"},"
        << "\"system\":\"" << MoeJsonHelper::Escape(systemPrompt.String()) << "\",";
 
   // Add tools if available
   if (fToolSchemas.Length() > 0)
     body << "\"tools\":" << fToolSchemas << ",";
 
-  // Build messages array from history
-  // Keep images only in the newest kMaxImageMessages messages that
-  // have them: each screenshot costs about a thousand tokens or more.
+  // Build messages array from history (old screenshots are already
+  // replaced by a placeholder, see _AddToHistory)
   int32 count = fHistory.CountItems();
-  int32 firstImageKept = count;
-  int32 imagesKept = 0;
-  for (int32 i = count - 1; i >= 0 && imagesKept < kMaxImageMessages; i--) {
-    if (MoeJsonHelper::HasImageBlock(*((BString*)fHistory.ItemAt(i)))) {
-      firstImageKept = i;
-      imagesKept++;
-    }
-  }
-
   body << "\"messages\":[";
   for (int32 i = 0; i < count; i++) {
     if (i > 0) body << ",";
-    const BString& entry = *((BString*)fHistory.ItemAt(i));
-    if (i < firstImageKept && MoeJsonHelper::HasImageBlock(entry))
-      body << MoeJsonHelper::StripImageBlocks(entry);
-    else
-      body << entry;
+    body << *((BString*)fHistory.ItemAt(i));
   }
   body << "]}";
 
@@ -825,9 +820,10 @@ MoeClaudeClient::_ProcessResponse(const BString& response, BMessenger replyTo)
       } else {
         BString result;
         if (_IsGuideModeTool(entries[i].name.String())) {
+          bool shot = entries[i].name == "screenshot"
+            || entries[i].name == "screenshot_region";
           result = _CallPippoTool(entries[i].name, entries[i].input);
-          if (entries[i].name == "screenshot"
-              || entries[i].name == "screenshot_region")
+          if (shot)
             _RememberScreenshot(result);
         } else {
           result = "{\"error\":\"tool not available in guide mode\"}";
@@ -908,18 +904,51 @@ MoeClaudeClient::_AddToHistory(const char* role, const char* contentJson)
   *entry << "{\"role\":\"" << role << "\","
          << "\"content\":" << contentJson << "}";
   fHistory.AddItem(entry);
+
+  // Keep images only in the newest kMaxImageMessages messages that have
+  // them (each screenshot is a thousand tokens or more, and hundreds of
+  // KB here). Older ones become a placeholder once, for good: they are
+  // not sent again, and the request prefix stays the same afterwards.
+  if (MoeJsonHelper::HasImageBlock(*entry)) {
+    int32 seen = 0;
+    for (int32 i = fHistory.CountItems() - 1; i >= 0; i--) {
+      BString* item = (BString*)fHistory.ItemAt(i);
+      if (!MoeJsonHelper::HasImageBlock(*item))
+        continue;
+      if (++seen > kMaxImageMessages)
+        *item = MoeJsonHelper::StripImageBlocks(*item);
+    }
+  }
+
   _TrimHistory();
-  _SaveHistory();
+
+  // Save once per answer, not at every step of a tool loop
+  bool finalAnswer = strcmp(role, "assistant") == 0
+    && strstr(contentJson, "\"tool_use\"") == NULL;
+  if (finalAnswer)
+    _SaveHistory();
 }
 
 
 void
 MoeClaudeClient::_TrimHistory(void)
 {
+  // Trim in chunks, down to 3/4 of the limit: the prefix of the request
+  // then changes only now and then, so the prompt cache keeps working.
+  // Start again at a user message that is not a tool_result, so that no
+  // tool_result is left without its tool_use.
   int32 maxItems = kMaxHistoryPairs * 2;
-  while (fHistory.CountItems() > maxItems) {
-    BString* old = (BString*)fHistory.RemoveItem((int32)0);
-    delete old;
+  if (fHistory.CountItems() <= maxItems)
+    return;
+  int32 target = maxItems * 3 / 4;
+  while (fHistory.CountItems() > 1) {
+    BString* first = (BString*)fHistory.ItemAt(0);
+    bool cleanStart = first->FindFirst("{\"role\":\"user\"") == 0
+      && first->FindFirst("\"tool_result\"") < 0;
+    if (fHistory.CountItems() <= target && cleanStart)
+      break;
+    fHistory.RemoveItem((int32)0);
+    delete first;
   }
 }
 
