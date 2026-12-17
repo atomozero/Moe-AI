@@ -24,6 +24,7 @@ class MoeVoiceBalloon;
 class MoeVoicePlayer;
 class MoeVoiceRecorder;
 class MoeWakeListener;
+class BHandler;
 
 
 // A click on Moe (or Moe-AI --listen) starts listening; Moe answers in
@@ -45,6 +46,7 @@ private:
   void _Toggle(bool wake);
   void _UpdateWake(void);
   void _WakeSegment(BMessage* msg);
+  void _Stop(const char* why);
   void _Heard(void);
   void _Say(const char* text, bool status);
   void _HideLater(bigtime_t delay);
@@ -69,6 +71,9 @@ private:
   bool              fWakePending;  // heard, the toggle is on its way
   status_t          fWakeError;
   BMessenger        fRecordTo;
+  // Receives the answers to the question asked last; replaced or
+  // removed when that question is stopped
+  BHandler*         fAsk;
 };
 
 

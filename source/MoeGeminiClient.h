@@ -44,6 +44,9 @@ class MoeGeminiClient : public BLooper
 public:
   static MoeGeminiClient* Client(void);
   static bool HasApiKey(void);
+  // Drops the question being answered (thread safe): no more waiting,
+  // no action, no voice
+  static void Cancel(void);
 
   virtual void MessageReceived(BMessage* msg);
 

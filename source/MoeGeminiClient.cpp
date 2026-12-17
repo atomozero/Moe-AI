@@ -11,6 +11,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <algorithm>
 #include <cstring>
 #include <cerrno>
 #include <fcntl.h>
@@ -94,6 +95,9 @@ static const char* kAnswerRequired = "\"heard\",\"say\",\"point\"";
 
 
 static MoeGeminiClient* sClient = NULL;
+// Set by Cancel(), from another thread: the question being answered is
+// dropped; checked while waiting for a server and before acting
+static int32 sCancel = 0;
 
 
 // #pragma mark - JSON helpers
@@ -349,6 +353,7 @@ MoeGeminiClient::MessageReceived(BMessage* msg)
   switch (msg->what) {
     case MOE_VOICE_ASK:
     {
+      atomic_set(&sCancel, 0);
       const void* pcm;
       ssize_t size;
       BMessenger replyTo;
@@ -482,6 +487,11 @@ MoeGeminiClient::_Post(const char* model, const BString& body,
     BHttpResult result = fHttpSession->Execute(std::move(request));
     bigtime_t deadline = system_time() + timeout;
     while (!result.HasBody()) {
+      if (atomic_get(&sCancel) != 0) {
+        fHttpSession->Cancel(result);
+        *status = kTimedOut;
+        return BString();
+      }
       if (system_time() > deadline) {
         fHttpSession->Cancel(result);
         *status = kTimedOut;
@@ -770,7 +780,8 @@ MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
   // The voice models in order, each with its own daily quota
   int32 status = 0;
   BString response;
-  for (int32 i = 0; kTtsModels[i] != NULL; i++) {
+  for (int32 i = 0; kTtsModels[i] != NULL && atomic_get(&sCancel) == 0;
+       i++) {
     BString model(kTtsModels[i]);
     if (fUsedUp.HasString(model) || _IsPaused(model))
       continue;
@@ -889,7 +900,15 @@ _WaitFor(int fd, bool write, bigtime_t deadline)
   if (left <= 0)
     return false;
   struct pollfd pfd = { fd, (short)(write ? POLLOUT : POLLIN), 0 };
-  return poll(&pfd, 1, (int)(left / 1000) + 1) > 0;
+  // A little at a time, so a stop is noticed
+  while (left > 0 && atomic_get(&sCancel) == 0) {
+    int result = poll(&pfd, 1, (int)std::min(left / 1000 + 1,
+                                             (bigtime_t)200));
+    if (result != 0)
+      return result > 0;
+    left = deadline - system_time();
+  }
+  return false;
 }
 
 
@@ -1278,7 +1297,7 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
 
   // 4. Text to speech (OpenAI /audio/speech): a WAV
   BMessage audio(MOE_VOICE_AUDIO);
-  if (ttsUrl.Length() > 0) {
+  if (ttsUrl.Length() > 0 && atomic_get(&sCancel) == 0) {
     BString body("{\"model\":\"tts-1\",\"input\":\"");
     body << MoeJsonHelper::Escape(answer.String()) << "\",\"voice\":\""
          << MoeJsonHelper::Escape(ttsVoice.Length() > 0
@@ -1446,7 +1465,9 @@ MoeGeminiClient::_ActionNote(BString& context)
 }
 
 
-// 1 for yes, -1 for no, 0 if it is neither
+// 1 for yes, -1 for no, 0 if it is neither. Only a short answer that
+// is nothing but yes counts: "puoi aprire il browser?" is a new request,
+// not a yes to the question pending.
 static int
 _YesOrNo(const BString& heard)
 {
@@ -1458,23 +1479,39 @@ _YesOrNo(const BString& heard)
   }
   BStringList words;
   text.Split(" ", true, words);
-  static const char* kNo[] = { "no", "non", "nope", "mai", NULL };
+  // Words that change nothing: the wake word, politeness
+  static const char* kFiller[] = { "ehi", "hey", "moe", "grazie", "pure",
+    "prego", "allora", "beh", "ma", "certamente", "va", "d", "per",
+    "favore", "please", "thanks", NULL };
+  static const char* kNo[] = { "no", "non", "nope", "mai", "annulla",
+    "lascia", "stop", "fermati", NULL };
   static const char* kYes[] = { "si", "s\xc3\xac", "ok", "okay", "certo",
-    "yes", "yeah", "sure", "fallo", "vai", "procedi", "puoi", "bene",
-    "accordo", "volentieri", "assolutamente", NULL };
+    "yes", "yeah", "sure", "fallo", "vai", "procedi", "bene", "accordo",
+    "assolutamente", "confermo", "conferma", NULL };
+  int yes = 0, no = 0, other = 0;
   for (int32 i = 0; i < words.CountStrings(); i++) {
-    for (int k = 0; kNo[k] != NULL; k++) {
-      if (words.StringAt(i) == kNo[k])
-        return -1;
+    const BString& word = words.StringAt(i);
+    bool known = false;
+    for (int k = 0; kNo[k] != NULL && !known; k++) {
+      if (word == kNo[k]) {
+        no++;
+        known = true;
+      }
     }
-  }
-  for (int32 i = 0; i < words.CountStrings(); i++) {
-    for (int k = 0; kYes[k] != NULL; k++) {
-      if (words.StringAt(i) == kYes[k])
-        return 1;
+    for (int k = 0; kYes[k] != NULL && !known; k++) {
+      if (word == kYes[k]) {
+        yes++;
+        known = true;
+      }
     }
+    for (int k = 0; kFiller[k] != NULL && !known; k++)
+      known = word == kFiller[k];
+    if (!known)
+      other++;
   }
-  return 0;
+  if (other > 0 || yes + no == 0)
+    return 0;
+  return no > 0 ? -1 : 1;
 }
 
 
@@ -1551,9 +1588,20 @@ MoeGeminiClient::_RunAction(void)
     return;
   Action action = fToRun;
   fToRun.action = "";
+  if (atomic_get(&sCancel) != 0) {
+    moe_log("action", "%s not done: stopped", action.action.String());
+    return;
+  }
   bigtime_t start = system_time();
   bool done = fGuide->Act(action.action, action.target, action.hasPoint,
                           action.x, action.y, action.width, action.height);
   moe_log("action", "%s %s in %.1f s", action.action.String(),
           done ? "done" : "failed", _Seconds(start));
+}
+
+
+void
+MoeGeminiClient::Cancel(void)
+{
+  atomic_set(&sCancel, 1);
 }

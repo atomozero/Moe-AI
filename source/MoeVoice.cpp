@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <Application.h>
+#include <Handler.h>
 #include <Catalog.h>
 #include <MessageRunner.h>
 #include <Screen.h>
@@ -198,6 +199,18 @@ private:
 static MoeVoiceController* sController = NULL;
 
 
+// Passes the answers to one question on to the controller
+class MoeAskHandler : public BHandler
+{
+public:
+  MoeAskHandler() : BHandler("ask") {}
+  virtual void MessageReceived(BMessage* msg)
+  {
+    Looper()->MessageReceived(msg);
+  }
+};
+
+
 MoeVoiceController*
 MoeVoiceController::Controller(void)
 {
@@ -223,7 +236,8 @@ MoeVoiceController::MoeVoiceController(void)
     fWakeThreshold(0),
     fWakeOn(false),
     fWakePending(false),
-    fWakeError(B_OK)
+    fWakeError(B_OK),
+    fAsk(NULL)
 {
 }
 
@@ -342,6 +356,7 @@ MoeVoiceController::_Toggle(bool wake)
       break;
 
     case THINKING:
+      _Stop(wake ? "wake word" : "click");
       break;
 
     case SPEAKING:
@@ -376,9 +391,16 @@ MoeVoiceController::_Heard(void)
   fState = THINKING;
   _Say(B_TRANSLATE("Let me think..."), true);
 
+  // The answers come through a handler of this question only
+  if (fAsk != NULL) {
+    RemoveHandler(fAsk);
+    delete fAsk;
+  }
+  fAsk = new MoeAskHandler();
+  AddHandler(fAsk);
   BMessage ask(MOE_VOICE_ASK);
   ask.AddData("pcm", B_RAW_TYPE, pcm.Buffer(), pcm.BufferLength());
-  ask.AddMessenger("reply_to", BMessenger(this));
+  ask.AddMessenger("reply_to", BMessenger(fAsk));
   MoeGeminiClient::Client()->PostMessage(&ask);
 }
 
@@ -584,16 +606,24 @@ MoeVoiceController::_WakeSegment(BMessage* msg)
     moe_log("wake", "recording: %.2f s", seconds);
     return;
   }
-  if (fWakeWords.empty() || (fState != IDLE && fState != SPEAKING))
+  if (fWakeWords.empty() || fState == LISTENING)
     return;
 
+  // Like at least two of the recordings (or the only one): a single
+  // close one is too easily a chance
   float best = 1e9;
-  for (size_t i = 0; i < fWakeWords.size(); i++)
-    best = std::min(best, MoeWake::Distance(features, fWakeWords[i]));
-  bool wake = best < fWakeThreshold;
-  moe_log("wake", "heard %.2f s: distance %.2f, threshold %.2f%s "
-          "(%.0f ms)", seconds, best, fWakeThreshold,
-          wake ? ": it's me!" : "", (system_time() - start) / 1000.0);
+  int32 close = 0;
+  for (size_t i = 0; i < fWakeWords.size(); i++) {
+    float distance = MoeWake::Distance(features, fWakeWords[i]);
+    best = std::min(best, distance);
+    if (distance < fWakeThreshold)
+      close++;
+  }
+  bool wake = close >= std::min((int32)fWakeWords.size(), (int32)2);
+  moe_log("wake", "heard %.2f s: distance %.2f, threshold %.2f, %d of %d "
+          "close%s (%.0f ms)", seconds, best, fWakeThreshold, (int)close,
+          (int)fWakeWords.size(), wake ? ": it's me!" : "",
+          (system_time() - start) / 1000.0);
   if (!wake)
     return;
 
@@ -604,4 +634,22 @@ MoeVoiceController::_WakeSegment(BMessage* msg)
   BMessage toggle(MOE_VOICE_TOGGLE);
   toggle.AddBool("wake", true);
   be_app->PostMessage(&toggle);
+}
+
+
+// The question being answered is dropped: Moe stops waiting, acting and
+// talking
+void
+MoeVoiceController::_Stop(const char* why)
+{
+  moe_log("voice", "stopped by the %s", why);
+  MoeGeminiClient::Cancel();
+  if (fAsk != NULL) {
+    RemoveHandler(fAsk);
+    delete fAsk;
+    fAsk = NULL;
+  }
+  _Done();
+  _Say(B_TRANSLATE("OK, I stopped."), true);
+  _HideLater(2500000);
 }

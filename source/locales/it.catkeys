@@ -1,4 +1,4 @@
-1	Italian	application/x-vnd.atomozero.Moe-AI	3884109024
+1	Italian	application/x-vnd.atomozero.Moe-AI	36659781
 {0, plural,one{# second}other{# seconds}}	MascotMenu		{0, plural,one{# secondo}other{# secondi}}
 About	MascotMenu		Informazioni
 bottom	MascotMenu		fondo
@@ -149,3 +149,4 @@ Got it.	Wake		Ricevuto.
 Could not save the recordings.	Wake		Non riesco a salvare le registrazioni.
 Now say "Hey Moe" to call me.	Wake		Ora di' "Ehi Moe" per chiamarmi.
 Close	Wake		Chiudi
+OK, I stopped.	Voice		Va bene, mi fermo.
