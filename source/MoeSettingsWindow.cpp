@@ -48,6 +48,7 @@
 #include "MoeProperty.h"
 #include "MoeSettingsWindow.h"
 #include "MoeClaudeClient.h"
+#include "MoeGeminiClient.h"
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "SettingsWindow"
@@ -66,6 +67,7 @@ enum {
   kMsgActivityToggle = 'SaTg',
   kMsgSaveAssistant  = 'SsAs',
   kMsgAssistantSelect = 'SaSl',
+  kMsgTestLocal      = 'StLc',
   kMsgMascotSelect   = 'SmcS',
   kMsgMascotActivate = 'SmcA',
   kMsgMascotAdd      = 'SmcD',
@@ -542,6 +544,8 @@ MoeSettingsWindow::MoeSettingsWindow(void)
     .AddTextControl(fLocalSttUrlControl, 0, 2)
     .AddTextControl(fLocalTtsUrlControl, 0, 3)
     .AddTextControl(fLocalTtsVoiceControl, 0, 4)
+    .Add(fTestLocalButton = new BButton("test_local",
+      B_TRANSLATE("Test connection"), new BMessage(kMsgTestLocal)), 1, 5)
   .End();
   localBox->AddChild(localGroup);
 
@@ -1011,6 +1015,7 @@ MoeSettingsWindow::_UpdateAssistantFields(void)
   fLocalSttUrlControl->SetEnabled(local);
   fLocalTtsUrlControl->SetEnabled(local);
   fLocalTtsVoiceControl->SetEnabled(local);
+  fTestLocalButton->SetEnabled(local);
 }
 
 
@@ -1266,6 +1271,34 @@ MoeSettingsWindow::MessageReceived(BMessage* msg)
     case kMsgSaveAssistant:
       _SaveAssistantSettings();
       break;
+
+    case kMsgTestLocal:
+    {
+      // With what is in the fields now, saved or not
+      BMessage test(MOE_LOCAL_TEST);
+      test.AddString("llm_url", fLocalLlmUrlControl->Text());
+      test.AddString("model", fLocalLlmModelControl->Text());
+      test.AddString("stt_url", fLocalSttUrlControl->Text());
+      test.AddString("tts_url", fLocalTtsUrlControl->Text());
+      test.AddMessenger("reply_to", BMessenger(this));
+      MoeGeminiClient::Client()->PostMessage(&test);
+      fTestLocalButton->SetEnabled(false);
+      fTestLocalButton->SetLabel(B_TRANSLATE("Testing..."));
+      break;
+    }
+
+    case MOE_LOCAL_TEST:
+    {
+      fTestLocalButton->SetLabel(B_TRANSLATE("Test connection"));
+      _UpdateAssistantFields();
+      bool ok = msg->GetBool("ok", false);
+      BAlert* alert = new BAlert(B_TRANSLATE("Local server"),
+        msg->GetString("text", ""), B_TRANSLATE("OK"), NULL, NULL,
+        B_WIDTH_AS_USUAL, ok ? B_INFO_ALERT : B_WARNING_ALERT);
+      alert->SetFlags(alert->Flags() | B_CLOSE_ON_ESCAPE);
+      alert->Go(NULL);
+      break;
+    }
 
     case kMsgTtsToggle:
       _WriteConfigFile("tts_enabled",

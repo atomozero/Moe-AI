@@ -109,6 +109,7 @@ private:
   BTextControl* fLocalTtsUrlControl;
   BTextControl* fLocalTtsVoiceControl;
   BTextControl* fWaitControl;
+  BButton*      fTestLocalButton;
 
   void _SaveAssistantSettings(void);
   void _UpdateAssistantFields(void);

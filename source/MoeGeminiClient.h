@@ -60,6 +60,7 @@ private:
   void    _Speak(const BString& text, BMessenger replyTo);
   // The same with a server on the local network
   void    _AskLocal(const void* pcm, size_t size, BMessenger replyTo);
+  void    _TestLocal(BMessage* msg, BMessenger replyTo);
   void    _PostLocal(const BString& url, const void* body, size_t size,
                      const char* contentType, int32* status,
                      BMallocIO& out);

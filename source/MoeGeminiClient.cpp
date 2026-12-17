@@ -356,6 +356,14 @@ MoeGeminiClient::MessageReceived(BMessage* msg)
       break;
     }
 
+    case MOE_LOCAL_TEST:
+    {
+      BMessenger replyTo;
+      if (msg->FindMessenger("reply_to", &replyTo) == B_OK)
+        _TestLocal(msg, replyTo);
+      break;
+    }
+
     case MOE_CHAT_CLEAR:
       fHistory.clear();
       fLocalHistory.clear();
@@ -951,13 +959,17 @@ MoeGeminiClient::_PostLocal(const BString& url, const void* body,
     }
   }
 
+  // No body: a GET (the connection test)
   BString head;
-  head << "POST " << path << " HTTP/1.1\r\n"
-       << "Host: " << hostPort << "\r\n"
-       << "Content-Type: " << contentType << "\r\n"
-       << "Content-Length: " << (int64)size << "\r\n"
-       << "Accept: application/json, audio/wav, */*\r\n"
+  head << (body != NULL ? "POST " : "GET ") << path << " HTTP/1.1\r\n"
+       << "Host: " << hostPort << "\r\n";
+  if (body != NULL)
+    head << "Content-Type: " << contentType << "\r\n"
+         << "Content-Length: " << (int64)size << "\r\n";
+  head << "Accept: application/json, audio/wav, */*\r\n"
        << "Connection: close\r\n\r\n";
+  if (body == NULL)
+    size = 0;
   const char* parts[2] = { head.String(), (const char*)body };
   size_t lengths[2] = { (size_t)head.Length(), size };
   for (int k = 0; k < 2; k++) {
@@ -1278,4 +1290,109 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
               _LocalError("TTS", _AsString(wav), status, ttsUrl).String());
   }
   replyTo.SendMessage(&audio);
+}
+
+
+// Is the local server there, and does it have the model? A short
+// report for the settings window
+void
+MoeGeminiClient::_TestLocal(BMessage* msg, BMessenger replyTo)
+{
+  BString llmUrl = msg->GetString("llm_url", "");
+  BString model = msg->GetString("model", "");
+  BString sttUrl = msg->GetString("stt_url", "");
+  BString ttsUrl = msg->GetString("tts_url", "");
+  llmUrl.Trim();
+  model.Trim();
+  sttUrl.Trim();
+  ttsUrl.Trim();
+  bigtime_t savedWait = fWait;
+  fWait = 8000000;
+  BString report;
+  bool ok = true;
+
+  // The model server: GET /models (llama.cpp and Ollama both have it)
+  while (llmUrl.EndsWith("/"))
+    llmUrl.Truncate(llmUrl.Length() - 1);
+  if (llmUrl.EndsWith("/chat/completions"))
+    llmUrl.Truncate(llmUrl.Length() - 17);
+  if (llmUrl.Length() == 0) {
+    report << B_TRANSLATE("Model server: no address") << "\n";
+    ok = false;
+  } else {
+    BString url(llmUrl);
+    url << "/models";
+    int32 status;
+    BMallocIO answer;
+    bigtime_t start = system_time();
+    _PostLocal(url, NULL, 0, NULL, &status, answer);
+    BString response = _AsString(answer);
+    moe_log("local", "test %s: HTTP %" B_PRId32 " in %.1f s",
+            url.String(), status, _Seconds(start));
+    if (status == 200) {
+      BStringList entries, names;
+      MoeJsonHelper::SplitObjects(_Member(response, "data"), entries);
+      for (int32 i = 0; i < entries.CountStrings(); i++)
+        names.Add(_MemberString(entries.StringAt(i), "id"));
+      BString line;
+      line.SetToFormat(B_TRANSLATE("Model server: connected (%.1f s), "
+                                   "%d models"), _Seconds(start),
+                       (int)names.CountStrings());
+      report << line;
+      if (names.CountStrings() > 0)
+        report << ": " << names.Join(", ");
+      report << "\n";
+      if (model.Length() > 0 && names.CountStrings() > 0
+          && !names.HasString(model)) {
+        // Ollama names may carry a :tag the user left out
+        bool found = false;
+        for (int32 i = 0; i < names.CountStrings() && !found; i++)
+          found = names.StringAt(i).StartsWith(BString(model) << ":");
+        if (!found) {
+          line.SetToFormat(B_TRANSLATE("The model \"%s\" is not on the "
+                                       "server"), model.String());
+          report << line << "\n";
+          ok = false;
+        }
+      }
+    } else {
+      report << _LocalError(B_TRANSLATE("Model server"), response, status,
+                            url) << "\n";
+      ok = false;
+    }
+  }
+
+  // Speech servers: anything that answers HTTP is there (they take
+  // only POST, so a GET may well get 404 or 405)
+  const struct { const char* label; BString url; } speech[] = {
+    { B_TRANSLATE("Speech to text"), sttUrl },
+    { B_TRANSLATE("Text to speech"), ttsUrl },
+  };
+  for (int i = 0; i < 2; i++) {
+    BString line;
+    if (speech[i].url.Length() == 0) {
+      line.SetToFormat(B_TRANSLATE("%s: no address"), speech[i].label);
+      if (i == 0)
+        ok = false;
+    } else {
+      int32 status;
+      BMallocIO answer;
+      _PostLocal(speech[i].url, NULL, 0, NULL, &status, answer);
+      if (status > 0)
+        line.SetToFormat(B_TRANSLATE("%s: server reachable"),
+                         speech[i].label);
+      else {
+        line = _LocalError(speech[i].label, BString(), status,
+                           speech[i].url);
+        ok = false;
+      }
+    }
+    report << line << "\n";
+  }
+  fWait = savedWait;
+
+  BMessage result(MOE_LOCAL_TEST);
+  result.AddString("text", report);
+  result.AddBool("ok", ok);
+  replyTo.SendMessage(&result);
 }

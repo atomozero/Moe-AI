@@ -1,4 +1,4 @@
-1	Italian	application/x-vnd.atomozero.Moe-AI	748391168
+1	Italian	application/x-vnd.atomozero.Moe-AI	1163904745
 {0, plural,one{# second}other{# seconds}}	MascotMenu		{0, plural,one{# secondo}other{# secondi}}
 About	MascotMenu		Informazioni
 bottom	MascotMenu		fondo
@@ -116,3 +116,13 @@ Speech to text	GeminiClient		Trascrizione
 I didn't hear anything.	GeminiClient		Non ho sentito niente.
 Model	GeminiClient		Modello
 The local model gave no answer	GeminiClient		Il modello locale non ha risposto
+Test connection	SettingsWindow		Prova connessione
+Testing...	SettingsWindow		Prova in corso…
+OK	SettingsWindow		OK
+Model server: no address	GeminiClient		Server del modello: manca l'indirizzo
+Model server: connected (%.1f s), %d models	GeminiClient		Server del modello: connesso (%.1f s), %d modelli
+The model "%s" is not on the server	GeminiClient		Il modello "%s" non è sul server
+Model server	GeminiClient		Server del modello
+Text to speech	GeminiClient		Sintesi vocale
+%s: no address	GeminiClient		%s: manca l'indirizzo
+%s: server reachable	GeminiClient		%s: server raggiungibile

@@ -111,6 +111,10 @@ enum
   MOE_VOICE_TRANSCRIPT            = 'Mvtr',
   // To the chat bubble, when it is open: "text" of a voice status
   MOE_VOICE_STATUS                = 'Mvst',
+  // Settings -> voice client: test the local server ("llm_url",
+  // "model", "stt_url", "tts_url", "reply_to"); the reply has
+  // "text" and "ok"
+  MOE_LOCAL_TEST                  = 'Mltt',
 };
 
 
