@@ -61,6 +61,14 @@ private:
   // The same with a server on the local network
   void    _AskLocal(const void* pcm, size_t size, BMessenger replyTo);
   void    _TestLocal(BMessage* msg, BMessenger replyTo);
+  // Action mode: the prompt and schema for it, the permission asked the
+  // first time, then the action itself, done after the reply is shown
+  BString _Prompt(const char* base);
+  BString _Schema(const char* fields, const char* required);
+  void    _ActionNote(BString& context);
+  void    _TakeAction(const BString& json, const BString& heard,
+                      const BString& shotInfo, BString& answer);
+  void    _RunAction(void);
   void    _PostLocal(const BString& url, const void* body, size_t size,
                      const char* contentType, int32* status,
                      BMallocIO& out);
@@ -88,6 +96,16 @@ private:
   // Local server: the conversation as text, user then assistant
   std::vector<std::pair<bool, BString> > fLocalHistory;
   BString           fVoice;
+  // voice_actions: "yes", "no", or empty to ask the first time
+  BString           fActions;
+  // The action waiting for the user's yes, then the one to run
+  struct Action {
+    BString action, target;
+    bool    hasPoint;
+    double  x, y, width, height;
+  };
+  Action            fPending;
+  Action            fToRun;
   // Questions so far, each a list of turns
   std::vector<std::vector<Turn> > fHistory;
 };

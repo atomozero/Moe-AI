@@ -100,6 +100,7 @@ private:
 
   // Voice assistant tab
   BMenuField*   fAssistantField;     // Gemini or a local server
+  BMenuField*   fActionsField;       // may Moe use mouse and keyboard
   BTextControl* fGeminiKeyControl;
   BTextControl* fGeminiModelsControl;
   BMenuField*   fGeminiVoiceField;

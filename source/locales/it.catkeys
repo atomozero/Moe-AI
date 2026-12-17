@@ -1,4 +1,4 @@
-1	Italian	application/x-vnd.atomozero.Moe-AI	1163904745
+1	Italian	application/x-vnd.atomozero.Moe-AI	1683002279
 {0, plural,one{# second}other{# seconds}}	MascotMenu		{0, plural,one{# secondo}other{# secondi}}
 About	MascotMenu		Informazioni
 bottom	MascotMenu		fondo
@@ -126,3 +126,9 @@ Model server	GeminiClient		Server del modello
 Text to speech	GeminiClient		Sintesi vocale
 %s: no address	GeminiClient		%s: manca l'indirizzo
 %s: server reachable	GeminiClient		%s: server raggiungibile
+Ask the first time	SettingsWindow		Chiedi la prima volta
+Yes	SettingsWindow		Sì
+No, only show where to click	SettingsWindow		No, mostra solo dove cliccare
+Mouse and keyboard:	SettingsWindow		Mouse e tastiera:
+Whether Moe may click, type and open applications for you when you ask by voice	SettingsWindow		Se Moe può cliccare, scrivere e aprire applicazioni per te quando glielo chiedi a voce
+May I use the mouse and keyboard for you from now on? I will ask only this once: say yes or no.	GeminiClient		Posso usare io mouse e tastiera per te da ora in poi? Te lo chiedo solo questa volta: rispondi sì o no.

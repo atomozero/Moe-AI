@@ -78,17 +78,19 @@ static const char* kVoicePrompt =
   "is visible in the screenshot; then \"x\" and \"y\" say where, from "
   "0 to 1000 (0,0 is the top left corner, 1000,1000 the bottom right). "
   "For a greeting, small talk or a general question, \"point\" is "
-  "false. You cannot click, type or "
-  "change anything: guide the user one step at a time.";
+  "false.";
 
-static const char* kAnswerSchema =
-  "{\"type\":\"object\",\"properties\":{"
+static const char* kGuideOnly =
+  " You cannot click, type or change anything: guide the user one step "
+  "at a time.";
+
+static const char* kAnswerFields =
   "\"heard\":{\"type\":\"string\"},"
   "\"say\":{\"type\":\"string\"},"
   "\"point\":{\"type\":\"boolean\"},"
   "\"x\":{\"type\":\"number\"},"
-  "\"y\":{\"type\":\"number\"}},"
-  "\"required\":[\"heard\",\"say\",\"point\"]}";
+  "\"y\":{\"type\":\"number\"}";
+static const char* kAnswerRequired = "\"heard\",\"say\",\"point\"";
 
 
 static MoeGeminiClient* sClient = NULL;
@@ -300,6 +302,7 @@ MoeGeminiClient::_LoadSettings(void)
   fApiKey = _ReadSetting("gemini_api_key");
   fApiKey.RemoveSet(" \t\r\n");
   fBackend = _ReadSetting("voice_backend").Trim();
+  fActions = _ReadSetting("voice_actions").Trim();
   int wait = atoi(_ReadSetting("voice_wait").String());
   if (wait < 3 || wait > 300)
     wait = kDefaultWaitSeconds;
@@ -367,6 +370,7 @@ MoeGeminiClient::MessageReceived(BMessage* msg)
     case MOE_CHAT_CLEAR:
       fHistory.clear();
       fLocalHistory.clear();
+      fPending.action = "";
       break;
 
     default:
@@ -578,6 +582,7 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
     moe_base64_encode(wav.Buffer(), wav.BufferLength(), audio);
   }
 
+  _ActionNote(context);
   BString note(context);
   note << (imageData.Length() > 0 ? "\n[Screenshot of the screen now]"
                                   : "\n[No screenshot available]");
@@ -595,11 +600,13 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   current.push_back(question);
 
   BString body("{\"systemInstruction\":{\"parts\":[{\"text\":\"");
-  body << MoeJsonHelper::Escape(kVoicePrompt) << "\"}]},\"contents\":"
+  body << MoeJsonHelper::Escape(_Prompt(kVoicePrompt).String())
+       << "\"}]},\"contents\":"
        << _Contents(current)
        << ",\"generationConfig\":{\"maxOutputTokens\":2048,"
           "\"responseMimeType\":\"application/json\","
-          "\"responseJsonSchema\":" << kAnswerSchema << ","
+          "\"responseJsonSchema\":"
+       << _Schema(kAnswerFields, kAnswerRequired) << ","
           "\"thinkingConfig\":{\"thinkingLevel\":\"LOW\"}}}";
   question.parts = "";
   current.clear();
@@ -708,6 +715,7 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
     fGuide->Call(MoeGuideTools::kPointAtName, args, &failed);
   }
 
+  _TakeAction(json, heard, shotInfo, answer);
   moe_log("gemini", "answer after %.1f s (screenshot %.1f s, %s)",
           _Seconds(start), shotTime, model.String());
   moe_log("gemini", "heard: %s", heard.String());
@@ -732,6 +740,7 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   reply.AddString("text", answer);
   reply.AddString("heard", heard);
   replyTo.SendMessage(&reply);
+  _RunAction();
 
   bigtime_t ttsStart = system_time();
   _Speak(answer, replyTo);
@@ -833,16 +842,14 @@ static const char* kLocalPrompt =
   "or what to click, and it is visible in the screenshot; then \"x\" and "
   "\"y\" say where, from 0 to 1000 (0,0 is the top left corner, 1000,1000 "
   "the bottom right). For a greeting, small talk or a general question, "
-  "\"point\" is false. You cannot click, type or change anything: guide "
-  "the user one step at a time.";
+  "\"point\" is false.";
 
-static const char* kLocalSchema =
-  "{\"type\":\"object\",\"properties\":{"
+static const char* kLocalFields =
   "\"say\":{\"type\":\"string\"},"
   "\"point\":{\"type\":\"boolean\"},"
   "\"x\":{\"type\":\"number\"},"
-  "\"y\":{\"type\":\"number\"}},"
-  "\"required\":[\"say\",\"point\"]}";
+  "\"y\":{\"type\":\"number\"}";
+static const char* kLocalRequired = "\"say\",\"point\"";
 
 static const char* kBoundary = "----MoeVoiceFormBoundary7d3f2a";
 
@@ -1169,7 +1176,8 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
 
   // 3. The model: text and image, a JSON answer
   BString messages("[{\"role\":\"system\",\"content\":\"");
-  messages << MoeJsonHelper::Escape(kLocalPrompt) << "\"}";
+  messages << MoeJsonHelper::Escape(_Prompt(kLocalPrompt).String())
+           << "\"}";
   for (size_t i = 0; i < fLocalHistory.size(); i++) {
     messages << ",{\"role\":\""
              << (fLocalHistory[i].first ? "assistant" : "user")
@@ -1177,8 +1185,9 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
              << MoeJsonHelper::Escape(fLocalHistory[i].second.String())
              << "\"}";
   }
+  _ActionNote(context);
   BString question(context);
-  question << "Question: " << heard;
+  question << "\nQuestion: " << heard;
   messages << ",{\"role\":\"user\",\"content\":[{\"type\":\"text\","
               "\"text\":\"" << MoeJsonHelper::Escape(question.String())
            << "\"}";
@@ -1202,7 +1211,7 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
     if (attempt == 0)
       body << ",\"response_format\":{\"type\":\"json_schema\","
               "\"json_schema\":{\"name\":\"answer\",\"schema\":"
-           << kLocalSchema << "}}";
+           << _Schema(kLocalFields, kLocalRequired) << "}}";
     body << "}";
     BMallocIO answer;
     bigtime_t sent = system_time();
@@ -1252,6 +1261,7 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
     moe_log("local", "points at %.0f,%.0f of 1000", x, y);
     fGuide->Call(MoeGuideTools::kPointAtName, args, &failed);
   }
+  _TakeAction(json, heard, shotInfo, answer);
   moe_log("local", "answer after %.1f s: %s", _Seconds(start),
           answer.String());
 
@@ -1264,6 +1274,7 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
   reply.AddString("text", answer);
   reply.AddString("heard", heard);
   replyTo.SendMessage(&reply);
+  _RunAction();
 
   // 4. Text to speech (OpenAI /audio/speech): a WAV
   BMessage audio(MOE_VOICE_AUDIO);
@@ -1395,4 +1406,154 @@ MoeGeminiClient::_TestLocal(BMessage* msg, BMessenger replyTo)
   result.AddString("text", report);
   result.AddBool("ok", ok);
   replyTo.SendMessage(&result);
+}
+
+
+// #pragma mark - Action mode
+
+
+BString
+MoeGeminiClient::_Prompt(const char* base)
+{
+  BString prompt(base);
+  prompt << (fActions == "no" ? kGuideOnly : MoeGuideTools::kActionsPrompt);
+  return prompt;
+}
+
+
+BString
+MoeGeminiClient::_Schema(const char* fields, const char* required)
+{
+  BString schema("{\"type\":\"object\",\"properties\":{");
+  schema << MoeGuideTools::kActionsSchemaFields << fields
+         << "},\"required\":[" << required << ",\"action\"]}";
+  return schema;
+}
+
+
+// While the permission is pending, the model is told what the next
+// answer is about
+void
+MoeGeminiClient::_ActionNote(BString& context)
+{
+  if (fPending.action.Length() == 0)
+    return;
+  context << "\n[You have just asked the user whether you may use the "
+             "mouse and keyboard for them: this answer says yes or no. If "
+             "yes, set action to none and say in a few words that you are "
+             "doing what they asked; if no, that you will just guide "
+             "them.]";
+}
+
+
+// 1 for yes, -1 for no, 0 if it is neither
+static int
+_YesOrNo(const BString& heard)
+{
+  BString text(heard);
+  text.ToLower();
+  for (int32 i = 0; i < text.Length(); i++) {
+    if (strchr(".,;:!?\"'()", text[i]) != NULL)
+      text.SetByteAt(i, ' ');
+  }
+  BStringList words;
+  text.Split(" ", true, words);
+  static const char* kNo[] = { "no", "non", "nope", "mai", NULL };
+  static const char* kYes[] = { "si", "s\xc3\xac", "ok", "okay", "certo",
+    "yes", "yeah", "sure", "fallo", "vai", "procedi", "puoi", "bene",
+    "accordo", "volentieri", "assolutamente", NULL };
+  for (int32 i = 0; i < words.CountStrings(); i++) {
+    for (int k = 0; kNo[k] != NULL; k++) {
+      if (words.StringAt(i) == kNo[k])
+        return -1;
+    }
+  }
+  for (int32 i = 0; i < words.CountStrings(); i++) {
+    for (int k = 0; kYes[k] != NULL; k++) {
+      if (words.StringAt(i) == kYes[k])
+        return 1;
+    }
+  }
+  return 0;
+}
+
+
+static void
+_SaveActions(const char* value)
+{
+  BString path(MOE_CONFIG_DIRECTORY);
+  path << "voice_actions";
+  BFile file(path.String(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+  if (file.InitCheck() == B_OK)
+    file.Write(value, strlen(value));
+}
+
+
+// Decides what to do with the action in the answer: run it, keep it
+// until the user says yes, or nothing. answer may get the question.
+void
+MoeGeminiClient::_TakeAction(const BString& json, const BString& heard,
+                             const BString& shotInfo, BString& answer)
+{
+  Action action;
+  action.action = _MemberString(json, "action");
+  action.action.Trim();
+  if (action.action == "none")
+    action.action = "";
+  action.target = _MemberString(json, "target");
+  action.hasPoint = _MemberNumber(json, "x", &action.x)
+    && _MemberNumber(json, "y", &action.y);
+  action.width = action.height = 0;
+  _MemberNumber(shotInfo, "width", &action.width);
+  _MemberNumber(shotInfo, "height", &action.height);
+  fToRun.action = "";
+
+  // The answer to "may I?"
+  if (fPending.action.Length() > 0) {
+    int verdict = _YesOrNo(heard);
+    if (verdict > 0) {
+      moe_log("action", "permission given");
+      fActions = "yes";
+      _SaveActions("yes");
+      if (action.action.Length() == 0)
+        action = fPending;
+    } else if (verdict < 0) {
+      moe_log("action", "permission refused: guide only");
+      fActions = "no";
+      _SaveActions("no");
+      action.action = "";
+    }
+    fPending.action = "";
+  }
+
+  if (action.action.Length() == 0)
+    return;
+  if (fActions == "yes") {
+    fToRun = action;
+  } else if (fActions == "no") {
+    moe_log("action", "%s not done: actions are off",
+            action.action.String());
+  } else {
+    // The first time: ask, and keep the action for the yes
+    fPending = action;
+    moe_log("action", "%s waits for the permission",
+            action.action.String());
+    answer << " " << B_TRANSLATE("May I use the mouse and keyboard for "
+      "you from now on? I will ask only this once: say yes or no.");
+  }
+}
+
+
+void
+MoeGeminiClient::_RunAction(void)
+{
+  if (fToRun.action.Length() == 0)
+    return;
+  Action action = fToRun;
+  fToRun.action = "";
+  bigtime_t start = system_time();
+  bool done = fGuide->Act(action.action, action.target, action.hasPoint,
+                          action.x, action.y, action.width, action.height);
+  moe_log("action", "%s %s in %.1f s", action.action.String(),
+          done ? "done" : "failed", _Seconds(start));
 }

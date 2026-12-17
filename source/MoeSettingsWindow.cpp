@@ -468,6 +468,25 @@ MoeSettingsWindow::MoeSettingsWindow(void)
   fAssistantField = new BMenuField(B_TRANSLATE("Assistant:"),
                                    assistantMenu);
 
+  BPopUpMenu* actionsMenu = new BPopUpMenu("actions");
+  {
+    const char* labels[] = {
+      B_TRANSLATE("Ask the first time"),
+      B_TRANSLATE("Yes"),
+      B_TRANSLATE("No, only show where to click")
+    };
+    const char* values[] = { "", "yes", "no" };
+    for (int i = 0; i < 3; i++) {
+      BMessage* message = new BMessage('SaAc');
+      message->AddString("value", values[i]);
+      actionsMenu->AddItem(new BMenuItem(labels[i], message));
+    }
+  }
+  fActionsField = new BMenuField(B_TRANSLATE("Mouse and keyboard:"),
+                                 actionsMenu);
+  fActionsField->SetToolTip(B_TRANSLATE("Whether Moe may click, type "
+    "and open applications for you when you ask by voice"));
+
   fGeminiKeyControl = new BTextControl(B_TRANSLATE("Gemini API key:"),
                                        "", NULL);
   fGeminiKeyControl->TextView()->HideTyping(true);
@@ -555,6 +574,7 @@ MoeSettingsWindow::MoeSettingsWindow(void)
     .Add(geminiBox)
     .Add(localBox)
     .Add(fWaitControl)
+    .Add(fActionsField)
     .AddGlue()
     .AddGroup(B_HORIZONTAL)
       .AddGlue()
@@ -910,6 +930,15 @@ MoeSettingsWindow::_LoadSettings(void)
       aMenu->ItemAt(i)->SetMarked(backend == b
                                   || (i == 0 && backend != "local"));
   }
+  BString actions = _ReadConfigString("voice_actions", "");
+  actions.Trim();
+  BMenu* acMenu = fActionsField->Menu();
+  for (int32 i = 0; i < acMenu->CountItems(); i++) {
+    const char* v;
+    if (acMenu->ItemAt(i)->Message()->FindString("value", &v) == B_OK)
+      acMenu->ItemAt(i)->SetMarked(actions == v
+        || (i == 0 && actions != "yes" && actions != "no"));
+  }
   BString geminiKey = _ReadConfigString("gemini_api_key", "");
   geminiKey.Trim();
   fGeminiKeyControl->SetText(geminiKey.String());
@@ -1027,6 +1056,12 @@ MoeSettingsWindow::_SaveAssistantSettings(void)
   if (item != NULL)
     item->Message()->FindString("backend", &backend);
   _WriteConfigFile("voice_backend", backend);
+
+  BMenuItem* actionsItem = fActionsField->Menu()->FindMarked();
+  const char* actions = "";
+  if (actionsItem != NULL)
+    actionsItem->Message()->FindString("value", &actions);
+  _WriteConfigFile("voice_actions", actions);
 
   BString key(fGeminiKeyControl->Text());
   key.Trim();

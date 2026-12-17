@@ -13,6 +13,7 @@
 #define MOE_GUIDE_TOOLS_H
 
 
+#include <Point.h>
 #include <String.h>
 #include <StringList.h>
 
@@ -46,6 +47,16 @@ public:
   // point_at. Returns the MCP result object ({"content":[...],...}).
   BString Call(const char* name, const BString& argsJson, bool* isError);
 
+  // Action mode: does what the user asked by voice, with Pippo's
+  // input tools. action is one of those in kActionsSchemaFields;
+  // target the app, window, text or key; x and y (0..1000 of the last
+  // screenshot, if hasPoint) where to click. Returns false, with the
+  // reason in the log, if it could not be done.
+  bool    Act(const BString& action, const BString& target, bool hasPoint,
+              double x, double y, double width, double height);
+  static const char* kActionsPrompt;
+  static const char* kActionsSchemaFields;   // for the answer schema
+
   static const char* kPointAtName;
   static const char* kPointAtDescription;
   static const char* kPointAtSchema;     // JSON Schema of its arguments
@@ -55,6 +66,11 @@ private:
   BString _CallPippo(const char* name, const BString& argsJson);
   BString _PointAt(const BString& argsJson, bool* isError);
   void    _RememberScreenshot(const BString& mcpResult);
+  bool    _Input(const char* name, const BString& argsJson);
+  bool    _OpenApp(const BString& name);
+  bool    _SwitchTo(const BString& title);
+  bool    _Key(const BString& keys);
+  bool    _Click(BPoint point, const char* button, int count);
 
   BPrivate::Network::BHttpSession* fHttpSession;
   BString     fPippoUrl;
