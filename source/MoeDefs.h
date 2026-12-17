@@ -95,6 +95,16 @@ enum
   MOE_QUERY_MASCOTS               = 'Mqms',
   MOE_MASCOT_ADD                  = 'Mmad',
   MOE_MASCOT_REMOVE               = 'Mmrm',
+  MOE_VOICE_TOGGLE                = 'Mvtg',
+  MOE_VOICE_CLICK                 = 'Mvck',
+  MOE_VOICE_HEARD                 = 'Mvhd',
+  MOE_VOICE_ASK                   = 'Mvak',
+  MOE_VOICE_PROGRESS              = 'Mvpg',
+  MOE_VOICE_REPLY                 = 'Mvrp',
+  MOE_VOICE_AUDIO                 = 'Mvau',
+  MOE_VOICE_ERROR                 = 'Mver',
+  MOE_VOICE_PLAYED                = 'Mvpd',
+  MOE_VOICE_HIDE                  = 'Mvhi',
 };
 
 

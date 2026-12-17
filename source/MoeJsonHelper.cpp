@@ -113,6 +113,44 @@ _FindKeyValue(const BString& json, const char* key, int32 startFrom = 0)
 }
 
 
+static bool
+_ParseHex4(const BString& json, int32 pos, uint32* out)
+{
+  if (pos + 4 > json.Length())
+    return false;
+  uint32 v = 0;
+  for (int32 k = 0; k < 4; k++) {
+    char h = json[pos + k];
+    v <<= 4;
+    if (h >= '0' && h <= '9') v |= h - '0';
+    else if (h >= 'a' && h <= 'f') v |= h - 'a' + 10;
+    else if (h >= 'A' && h <= 'F') v |= h - 'A' + 10;
+    else return false;
+  }
+  *out = v;
+  return true;
+}
+
+
+static void
+_AppendUtf8(BString& out, uint32 cp)
+{
+  char buf[5];
+  int n;
+  if (cp < 0x80) { buf[0] = cp; n = 1; }
+  else if (cp < 0x800) {
+    buf[0] = 0xC0 | (cp >> 6); buf[1] = 0x80 | (cp & 0x3F); n = 2;
+  } else if (cp < 0x10000) {
+    buf[0] = 0xE0 | (cp >> 12); buf[1] = 0x80 | ((cp >> 6) & 0x3F);
+    buf[2] = 0x80 | (cp & 0x3F); n = 3;
+  } else {
+    buf[0] = 0xF0 | (cp >> 18); buf[1] = 0x80 | ((cp >> 12) & 0x3F);
+    buf[2] = 0x80 | ((cp >> 6) & 0x3F); buf[3] = 0x80 | (cp & 0x3F); n = 4;
+  }
+  out.Append(buf, n);
+}
+
+
 BString
 MoeJsonHelper::FindString(const BString& json, const char* key)
 {
@@ -132,6 +170,29 @@ MoeJsonHelper::FindString(const BString& json, const char* key)
         case 'n':  result << '\n'; break;
         case 'r':  result << '\r'; break;
         case 't':  result << '\t'; break;
+        case 'b':  result << '\b'; break;
+        case 'f':  result << '\f'; break;
+        case '/':  result << '/'; break;
+        case 'u':
+        {
+          // \uXXXX, and \uD8xx\uDCxx pairs, to UTF-8
+          uint32 cp = 0;
+          if (_ParseHex4(json, i + 2, &cp)) {
+            i += 4;
+            uint32 low;
+            if (cp >= 0xD800 && cp <= 0xDBFF && i + 6 < json.Length()
+                && json[i + 2] == '\\' && json[i + 3] == 'u'
+                && _ParseHex4(json, i + 4, &low)
+                && low >= 0xDC00 && low <= 0xDFFF) {
+              cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
+              i += 6;
+            }
+            _AppendUtf8(result, cp);
+          } else {
+            result << next;
+          }
+          break;
+        }
         default:   result << next; break;
       }
       i++;

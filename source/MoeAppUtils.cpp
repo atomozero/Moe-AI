@@ -25,9 +25,18 @@
 
 
 #include <cstdio>
+#include <cstring>
 #include <cmath>
 #include <fs_attr.h>
+#include <unistd.h>
+#include <Application.h>
+#include <Directory.h>
+#include <File.h>
+#include <FindDirectory.h>
 #include <Node.h>
+#include <NodeInfo.h>
+#include <Roster.h>
+#include <Volume.h>
 #include <Entry.h>
 #include <DataIO.h>
 #include <Message.h>
@@ -418,3 +427,108 @@ MoeAppUtils::Info(BList *entries)
     }
 }
 
+
+// The mascots that come with the application
+static BPath
+bundled_mascots(void)
+{
+  app_info appInfo;
+  BPath dir;
+  if (be_app == NULL || be_app->GetAppInfo(&appInfo) != B_OK
+      || dir.SetTo(&appInfo.ref) != B_OK || dir.GetParent(&dir) != B_OK)
+    return BPath();
+
+  // next to the application, or up to two levels above it (source tree)
+  for (int32 level = 0; level < 3; level++)
+    {
+      BPath candidate(dir);
+      candidate.Append("mascots");
+      BDirectory test(candidate.Path());
+      if (test.InitCheck() == B_OK)
+	return candidate;
+      if (dir.GetParent(&dir) != B_OK)
+	break;
+    }
+  return BPath();
+}
+
+
+status_t
+MoeAppUtils::CopyWithAttributes(const char *source, const char *destination)
+{
+  BFile src(source, B_READ_ONLY);
+  BFile dst(destination, B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+  status_t status = src.InitCheck();
+  if (status == B_OK)
+    status = dst.InitCheck();
+  if (status != B_OK)
+    return status;
+
+  char buffer[32768];
+  ssize_t bytes;
+  while ((bytes = src.Read(buffer, sizeof(buffer))) > 0)
+    if (dst.Write(buffer, bytes) != bytes)
+      return B_IO_ERROR;
+
+  // the attributes carry the animations (MOE:ANIME:*) and settings
+  char name[B_ATTR_NAME_LENGTH];
+  src.RewindAttrs();
+  while (src.GetNextAttrName(name) == B_OK)
+    {
+      // SYS:PACKAGE* would make the copy look like a packaged file
+      attr_info info;
+      if (strncmp(name, "SYS:", 4) == 0
+	  || src.GetAttrInfo(name, &info) != B_OK)
+	continue;
+      char *data = new char[info.size];
+      if (src.ReadAttr(name, info.type, 0, data, info.size) == info.size)
+	dst.WriteAttr(name, info.type, 0, data, info.size);
+      delete[] data;
+    }
+
+  BNodeInfo nodeInfo(&dst);
+  char type[B_MIME_TYPE_LENGTH];
+  if (nodeInfo.GetType(type) != B_OK)
+    nodeInfo.SetType("image/png");
+  return B_OK;
+}
+
+
+BPath
+MoeAppUtils::MascotsPath(void)
+{
+  BPath bundled = bundled_mascots();
+  if (bundled.InitCheck() == B_OK)
+    {
+      // a normal folder the user can write to: use it as it is
+      BNode node(bundled.Path());
+      node_ref ref;
+      if (node.GetNodeRef(&ref) == B_OK
+	  && ! BVolume(ref.device).IsReadOnly()
+	  && access(bundled.Path(), W_OK) == 0)
+	return bundled;
+    }
+
+  BPath user(MOE_CONFIG_DIRECTORY);
+  user.Append("mascots");
+  BDirectory existing(user.Path());
+  if (existing.InitCheck() == B_OK)
+    return user;
+
+  create_directory(user.Path(), 0755);
+  if (bundled.InitCheck() == B_OK)
+    {
+      BDirectory dir(bundled.Path());
+      BEntry entry;
+      while (dir.GetNextEntry(&entry) == B_OK)
+	{
+	  BPath from;
+	  if (! entry.IsFile() || entry.GetPath(&from) != B_OK)
+	    continue;
+	  BPath to(user);
+	  to.Append(from.Leaf());
+	  CopyWithAttributes(from.Path(), to.Path());
+	}
+    }
+  return user;
+}

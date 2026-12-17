@@ -28,6 +28,8 @@
 #define MOE_APP_UTILS_H
 
 
+#include <Path.h>
+
 class BList;
 class BBitmap;
 
@@ -41,6 +43,13 @@ public:
   static void AddAnime(BList *entries, const char *name, int32 wait);
   static void DeleteAnime(BList *entries, const char *name);
   static void Info(BList *entries);
+
+  // Where the mascots are: next to the application when it can write
+  // there, otherwise (installed from a package) a copy of them in the
+  // settings directory, made the first time
+  static BPath MascotsPath(void);
+  static status_t CopyWithAttributes(const char *source,
+				     const char *destination);
 };
 
 #endif

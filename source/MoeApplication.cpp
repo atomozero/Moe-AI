@@ -51,10 +51,13 @@
 #include "MoeBubbleWindow.h"
 #include "MoePointerMarker.h"
 #include "MoeClaudeClient.h"
+#include "MoeVoice.h"
 #include "MoeSettingsWindow.h"
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "Command line strings"
+
+static const char *kPippoSignature = "application/x-vnd.Hay-Pippo";
 
 static const char *
 sHelp =
@@ -69,6 +72,8 @@ B_TRANSLATE("Usage: Moe [options] [files]\n"
 "                        [10]\n"
 "Files:\n"
 "  --info                show mascot file information\n"
+"Voice:\n"
+"  --listen              talk to Moe (as a click on her does)\n"
 "\n")
 ;
 
@@ -89,12 +94,15 @@ protected:
 
 private:
   MoeMascotManager mMascotManager;
+  // Files or a command were given: no default mascot then
+  bool mGotArguments;
 };
 
 
 
 MoeApplication::MoeApplication(void)
-  : BApplication(MOE_APP_SIGNATURE)
+  : BApplication(MOE_APP_SIGNATURE),
+    mGotArguments(false)
 {
 }
 
@@ -110,6 +118,7 @@ MoeApplication::RefsReceived(BMessage *msg)
   entry_ref ref;
   int i;
 
+  mGotArguments = true;
   for (i = 0; msg->FindRef("refs", i, &ref) == B_OK; i++)
     mMascotManager.Open(ref);
 }
@@ -134,6 +143,7 @@ MoeApplication::ArgvReceived(int32 argc, char **argv)
       {"info", 0, 0, 'i'},
       {"help", 0, 0, 'h'},
       {"wait", 1, 0, 'w'},
+      {"listen", 0, 0, 'l'},
       {0, 0, 0, 0},
     };
 
@@ -183,6 +193,11 @@ MoeApplication::ArgvReceived(int32 argc, char **argv)
 	  wait = ::atoi(::optarg);
 	  break;
 
+	case 'l':
+	  // From a keyboard shortcut: same as a click on Moe
+	  this->PostMessage(MOE_VOICE_TOGGLE);
+	  return;
+
 	case 'h':
 	  MoeConsole::Printf(sHelp);
 	  break;
@@ -195,6 +210,8 @@ MoeApplication::ArgvReceived(int32 argc, char **argv)
   
   if (this->CurrentMessage()->FindString("cwd", &cwd) != B_OK)
     return;
+  if (mode != OPEN || optind < argc)
+    mGotArguments = true;
 
   for (i = optind; i < argc; i++)
     {
@@ -244,6 +261,22 @@ MoeApplication::ArgvReceived(int32 argc, char **argv)
 void
 MoeApplication::ReadyToRun(void)
 {
+  // Started from Deskbar or Tracker: open the default mascot
+  if (! mGotArguments && mMascotManager.CountMascots() == 0)
+    {
+      BPath path = MoeAppUtils::MascotsPath();
+      path.Append("moe.png");
+      entry_ref ref;
+      if (get_ref_for_path(path.Path(), &ref) == B_OK
+	  && BEntry(&ref).Exists())
+	mMascotManager.Open(ref);
+    }
+
+  // Moe sees the screen through Pippo
+  if (mMascotManager.CountMascots() > 0
+      && ! be_roster->IsRunning(kPippoSignature))
+    be_roster->Launch(kPippoSignature);
+
   this->PostMessage(MOE_EXAMINE_QUIT_REQUESTED);
 
   MoeActiveWindowWatcher::Watcher()->Run();
@@ -350,6 +383,19 @@ MoeApplication::MessageReceived(BMessage *msg)
 	break;
       }
 
+    case MOE_VOICE_TOGGLE:
+      {
+	// From a click on Moe, or from --listen: then the balloon goes
+	// near the first mascot
+	BMessage toggle(*msg);
+	if (!toggle.HasRect("mascot_frame")
+	    && mMascotManager.CountMascots() > 0)
+	  toggle.AddRect("mascot_frame",
+			 mMascotManager.MascotAt(0)->Frame());
+	MoeVoiceController::Controller()->PostMessage(&toggle);
+	break;
+      }
+
     case MOE_CHAT_BUBBLE_OPEN:
       {
 	BRect mascotFrame;
@@ -389,59 +435,15 @@ MoeApplication::MessageReceived(BMessage *msg)
         if (msg->FindRef("refs", &srcRef) != B_OK)
           break;
 
-        // Find mascots/ directory relative to app
-        app_info appInfo;
-        be_app->GetAppInfo(&appInfo);
-        BEntry appEntry(&appInfo.ref);
-        BPath appPath;
-        appEntry.GetPath(&appPath);
-        appPath.GetParent(&appPath);
-        appPath.GetParent(&appPath);
-        BPath testPath(appPath);
-        testPath.Append("mascots");
-        BDirectory testDir(testPath.Path());
-        if (testDir.InitCheck() != B_OK)
-          appPath.GetParent(&appPath);
-        BPath mascotsPath(appPath);
-        mascotsPath.Append("mascots");
-
+        BPath mascotsPath = MoeAppUtils::MascotsPath();
         create_directory(mascotsPath.Path(), 0755);
 
-        // Copy the file
         BPath srcPath;
         BEntry srcEntry(&srcRef);
         srcEntry.GetPath(&srcPath);
-
         BPath dstPath(mascotsPath);
         dstPath.Append(srcRef.name);
-
-        BFile srcFile(srcPath.Path(), B_READ_ONLY);
-        BFile dstFile(dstPath.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
-        if (srcFile.InitCheck() == B_OK && dstFile.InitCheck() == B_OK) {
-          off_t size;
-          srcFile.GetSize(&size);
-          char* buf = new char[size];
-          srcFile.Read(buf, size);
-          dstFile.Write(buf, size);
-          delete[] buf;
-
-          // Copy attributes (especially MOE:ANIME:*)
-          char attrName[B_ATTR_NAME_LENGTH];
-          srcFile.RewindAttrs();
-          while (srcFile.GetNextAttrName(attrName) == B_OK) {
-            attr_info info;
-            if (srcFile.GetAttrInfo(attrName, &info) == B_OK) {
-              char* attrBuf = new char[info.size];
-              srcFile.ReadAttr(attrName, info.type, 0, attrBuf, info.size);
-              dstFile.WriteAttr(attrName, info.type, 0, attrBuf, info.size);
-              delete[] attrBuf;
-            }
-          }
-
-          // Set MIME type
-          BNodeInfo nodeInfo(&dstFile);
-          nodeInfo.SetType("image/png");
-        }
+        MoeAppUtils::CopyWithAttributes(srcPath.Path(), dstPath.Path());
 
         // Reply with success and the new entry_ref
         BMessage reply(B_REPLY);

@@ -26,6 +26,9 @@ class BHttpSession;
 }
 
 
+class MoeGuideTools;
+
+
 class MoeClaudeClient : public BLooper
 {
 public:
@@ -48,12 +51,9 @@ private:
   bool    _PromptForApiKey(void);
   BString _BuildRequestBody(const char* userText);
   BString _CallClaudeApi(const BString& requestBody);
-  BString _CallPippoTool(const BString& toolName, const BString& argsJson);
   BString _FetchToolSchemas(void);
   BString _McpResultToToolContent(const BString& mcpResult, bool* isError);
   void    _ProcessResponse(const BString& response, BMessenger replyTo);
-  BString _PointAt(const BString& argsJson, bool* isError);
-  void    _RememberScreenshot(const BString& mcpResult);
   void    _AddToHistory(const char* role, const char* contentJson);
   void    _TrimHistory(void);
   void    _SaveHistory(void);
@@ -64,16 +64,11 @@ private:
   BString fApiKey;
   BString fModel;
   BString fPippoUrl;
+  MoeGuideTools* fGuide;
   BString fSystemPrompt;
   BString fToolSchemas;   // cached tools array JSON
   bigtime_t fToolSchemasFetchedAt;
   int32   fToolLoopCount;
-
-  // Geometry of the last screenshot, to turn image pixels into screen
-  // pixels: screen = origin + image * scale
-  bool    fHasShot;
-  float   fShotOriginX, fShotOriginY;
-  float   fShotScaleX, fShotScaleY;
 
   static const int32 kMaxHistoryPairs = 20;
   static const int32 kMaxToolLoopIterations = 10;

@@ -97,6 +97,10 @@ private:
   BRect mTargetTab, mPrevTargetTab;
   BPoint mOffset;
   bool mIsReadyToDrag, mIsDragging;
+  // A single click (not the first of a double click, not a drag) talks
+  // to Moe: it is acted on after the double-click time
+  bool mClickPending;
+  int32 mClickSerial;
   bool mSeatOnBottom;     // on the window's bottom edge: no room above
 
   // Sliding along the edge when the window is resized

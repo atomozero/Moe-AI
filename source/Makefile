@@ -52,6 +52,10 @@ SRCS=	MoeForwardFilter.cpp \
 	MoeSettingsWindow.cpp \
 	MoePointerMarker.cpp \
 	MoeBubbleShape.cpp \
+	MoeGuideTools.cpp \
+	MoeAudio.cpp \
+	MoeGeminiClient.cpp \
+	MoeVoice.cpp \
 	MoeApplication.cpp
 
 #	specify the resource files to use
@@ -73,7 +77,7 @@ RDEFS= Moe-AI.rdef
 #		naming scheme you need to specify the path to the library
 #		and it's name
 #		library: my_lib.a entry: my_lib.a or path/my_lib.a
-LIBS= be tracker translation z localestub shared network bnetapi netservices2 $(STDCPPLIBS)
+LIBS= be tracker translation z localestub shared network bnetapi netservices2 media $(STDCPPLIBS)
 
 #	specify additional paths to directories following the standard
 #	libXXX.so or libXXX.a naming scheme.  You can specify full paths

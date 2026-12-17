@@ -1,4 +1,4 @@
-1	Italian	application/x-vnd.atomozero.Moe-AI	85406669
+1	Italian	application/x-vnd.atomozero.Moe-AI	3105141189
 {0, plural,one{# second}other{# seconds}}	MascotMenu		{0, plural,one{# secondo}other{# secondi}}
 About	MascotMenu		Informazioni
 bottom	MascotMenu		fondo
@@ -45,3 +45,15 @@ Yu-Ki (illustration)	Application About dialog box		Yu-Ki (illustrazione)
 overlapping mode specific options.\n\n	Command line strings		opzioni specifiche modalità sovrapposta.\n\n
 unknown option.\n\n	Command line strings		opzione sconosciuta.\n\n
 Usage: Moe [options] [files]\nOptions: [default in brackets after descriptions]\nConfiguration:\n  --help                print this message\nAnimation:\n  --add-anime=ANIME     add anime named ANIME to primary image file\n  --delete-anime=ANIME  delete anime named ANIME from mascot files\n  --wait=WAIT           set anime wait to WAIT\n                        [10]\nFiles:\n  --info                show mascot file information\n\n	Command line strings		Utilizzo: Moe [opzioni] [file]\nOpzioni: [valore di default tra le parentesi quadre dopo la descrizione]\nConfigurazione:\n  --help                mostra questo messaggio\nAnimazione:\n  --add-anime=ANIME     aggiungi ANIME al file immagine primario\n  --delete-anime=ANIME  elimina ANIME dai file mascotte\n  --wait=ATTESA           imposta ATTESA anime \n                        [10]\nFile:\n  --info                mostra informazioni sul file mascotte\n\n
+To talk to me, save a Gemini API key in ~/config/settings/Moe-AI/gemini_api_key	Voice		Per parlarmi, salva una chiave API di Gemini in ~/config/settings/Moe-AI/gemini_api_key
+I can't use the microphone	Voice		Non riesco a usare il microfono
+I'm listening...	Voice		Ti ascolto…
+I didn't hear anything.	Voice		Non ho sentito niente.
+Let me think...	Voice		Ci penso…
+Look here...	Voice		Guarda qui…
+Let me look at the screen...	Voice		Guardo lo schermo…
+Gemini quota used up for today.	GeminiClient		Per oggi ho finito le richieste a Gemini.
+Could not reach Gemini. Check the internet connection.	GeminiClient		Non riesco a raggiungere Gemini. Controlla la connessione a Internet.
+No Gemini API key: save it in ~/config/settings/Moe-AI/gemini_api_key	GeminiClient		Manca la chiave API di Gemini: salvala in ~/config/settings/Moe-AI/gemini_api_key
+Gemini gave no answer	GeminiClient		Gemini non ha risposto
+Moe got lost looking at the screen. Try asking again.	GeminiClient		Mi sono persa guardando lo schermo. Riprova a chiedermelo.

@@ -39,6 +39,7 @@
 #include <Catalog.h>
 #include <fs_attr.h>
 #include "MoeDefs.h"
+#include "MoeAppUtils.h"
 #include "MoeUtils.h"
 #include "MoeProperty.h"
 #include "MoeSettingsWindow.h"
@@ -460,24 +461,7 @@ MoeSettingsWindow::~MoeSettingsWindow(void)
 BPath
 MoeSettingsWindow::_MascotsPath(void)
 {
-  app_info appInfo;
-  be_app->GetAppInfo(&appInfo);
-  BEntry appEntry(&appInfo.ref);
-  BPath appPath;
-  appEntry.GetPath(&appPath);
-  appPath.GetParent(&appPath);
-  appPath.GetParent(&appPath);
-
-  // Check if mascots/ exists here
-  BPath testPath(appPath);
-  testPath.Append("mascots");
-  BDirectory testDir(testPath.Path());
-  if (testDir.InitCheck() != B_OK)
-    appPath.GetParent(&appPath);
-
-  BPath mascotsPath(appPath);
-  mascotsPath.Append("mascots");
-  return mascotsPath;
+  return MoeAppUtils::MascotsPath();
 }
 
 
