@@ -35,6 +35,9 @@
 #include <StringList.h>
 #include <TabView.h>
 #include <GridView.h>
+#include <GroupLayout.h>
+#include <vector>
+#include <GroupView.h>
 #include <sys/stat.h>
 #include <TextControl.h>
 #include <TextView.h>
@@ -49,6 +52,7 @@
 #include "MoeSettingsWindow.h"
 #include "MoeClaudeClient.h"
 #include "MoeGeminiClient.h"
+#include "MoeWake.h"
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "SettingsWindow"
@@ -68,6 +72,8 @@ enum {
   kMsgSaveAssistant  = 'SsAs',
   kMsgAssistantSelect = 'SaSl',
   kMsgTestLocal      = 'StLc',
+  kMsgWakeToggle     = 'SwkT',
+  kMsgWakeRecord     = 'SwkR',
   kMsgMascotSelect   = 'SmcS',
   kMsgMascotActivate = 'SmcA',
   kMsgMascotAdd      = 'SmcD',
@@ -540,7 +546,8 @@ MoeSettingsWindow::MoeSettingsWindow(void)
   BButton* saveAssistantButton = new BButton("save_assistant",
     B_TRANSLATE("Save"), new BMessage(kMsgSaveAssistant));
 
-  BBox* geminiBox = new BBox("gemini_box");
+  BBox* geminiBox = fGeminiBox = new BBox("gemini_box");
+  fGeminiHidden = false;
   geminiBox->SetLabel("Google Gemini");
   BGridView* geminiGroup = new BGridView(B_USE_SMALL_SPACING, 4);
   BLayoutBuilder::Grid<>(geminiGroup)
@@ -553,7 +560,8 @@ MoeSettingsWindow::MoeSettingsWindow(void)
   .End();
   geminiBox->AddChild(geminiGroup);
 
-  BBox* localBox = new BBox("local_box");
+  BBox* localBox = fLocalBox = new BBox("local_box");
+  fLocalHidden = false;
   localBox->SetLabel(B_TRANSLATE("Local server"));
   BGridView* localGroup = new BGridView(B_USE_SMALL_SPACING, 4);
   BLayoutBuilder::Grid<>(localGroup)
@@ -568,13 +576,33 @@ MoeSettingsWindow::MoeSettingsWindow(void)
   .End();
   localBox->AddChild(localGroup);
 
+  BBox* wakeBox = new BBox("wake_box");
+  wakeBox->SetLabel(B_TRANSLATE("Wake word"));
+  fWakeCheck = new BCheckBox("wake", B_TRANSLATE("Call Moe by saying "
+    "\"Hey Moe\", without a click"), new BMessage(kMsgWakeToggle));
+  fWakeCheck->SetToolTip(B_TRANSLATE("The microphone stays on; what it "
+    "hears is checked on this computer and sent nowhere, until you call "
+    "Moe"));
+  fWakeStatus = new BStringView("wake_status", "");
+  BGroupView* wakeGroup = new BGroupView(B_VERTICAL, 4);
+  BLayoutBuilder::Group<>(wakeGroup)
+    .SetInsets(B_USE_SMALL_SPACING)
+    .Add(fWakeCheck)
+    .AddGroup(B_HORIZONTAL)
+      .Add(fWakeStatus)
+      .AddGlue()
+      .Add(new BButton("wake_record", B_TRANSLATE("Record..."),
+                       new BMessage(kMsgWakeRecord)))
+    .End()
+  .End();
+  wakeBox->AddChild(wakeGroup);
+
   BLayoutBuilder::Group<>(assistantTab, B_VERTICAL, 6)
     .SetInsets(B_USE_DEFAULT_SPACING)
     .Add(fAssistantField)
     .Add(geminiBox)
     .Add(localBox)
     .Add(fWaitControl)
-    .Add(fActionsField)
     .AddGlue()
     .AddGroup(B_HORIZONTAL)
       .AddGlue()
@@ -583,6 +611,13 @@ MoeSettingsWindow::MoeSettingsWindow(void)
   .End();
 
   tabView->AddTab(assistantTab);
+
+  // In the Voice tab, after the speech settings
+  if (BGroupLayout* voiceLayout
+      = dynamic_cast<BGroupLayout*>(voiceTab->GetLayout())) {
+    voiceLayout->AddView(3, fActionsField);
+    voiceLayout->AddView(4, wakeBox);
+  }
 
   // === Window layout ===
   BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
@@ -930,6 +965,7 @@ MoeSettingsWindow::_LoadSettings(void)
       aMenu->ItemAt(i)->SetMarked(backend == b
                                   || (i == 0 && backend != "local"));
   }
+  _UpdateWakeStatus();
   BString actions = _ReadConfigString("voice_actions", "");
   actions.Trim();
   BMenu* acMenu = fActionsField->Menu();
@@ -1045,6 +1081,21 @@ MoeSettingsWindow::_UpdateAssistantFields(void)
   fLocalTtsUrlControl->SetEnabled(local);
   fLocalTtsVoiceControl->SetEnabled(local);
   fTestLocalButton->SetEnabled(local);
+
+  if (local != fGeminiHidden) {
+    if (local)
+      fGeminiBox->Hide();
+    else
+      fGeminiBox->Show();
+    fGeminiHidden = local;
+  }
+  if (local == fLocalHidden) {
+    if (local)
+      fLocalBox->Show();
+    else
+      fLocalBox->Hide();
+    fLocalHidden = !local;
+  }
 }
 
 
@@ -1307,6 +1358,38 @@ MoeSettingsWindow::MessageReceived(BMessage* msg)
       _SaveAssistantSettings();
       break;
 
+    case 'SaAc':
+    {
+      const char* value = "";
+      msg->FindString("value", &value);
+      _WriteConfigFile("voice_actions", value);
+      break;
+    }
+
+    case kMsgWakeToggle:
+    {
+      std::vector<MoeWake::Features> recordings;
+      float threshold;
+      if (fWakeCheck->Value() == B_CONTROL_ON
+          && !MoeWake::Load(recordings, &threshold)) {
+        // Nothing recorded yet: that first
+        fWakeCheck->SetValue(B_CONTROL_OFF);
+        (new MoeWakeRecordWindow(BMessenger(this)))->Show();
+        break;
+      }
+      MoeWake::SetEnabled(fWakeCheck->Value() == B_CONTROL_ON);
+      be_app->PostMessage(MOE_WAKE_RELOAD);
+      break;
+    }
+
+    case kMsgWakeRecord:
+      (new MoeWakeRecordWindow(BMessenger(this)))->Show();
+      break;
+
+    case MOE_WAKE_RECORDED:
+      _UpdateWakeStatus();
+      break;
+
     case kMsgTestLocal:
     {
       // With what is in the fields now, saved or not
@@ -1369,4 +1452,17 @@ MoeSettingsWindow::QuitRequested(void)
   _SaveMascotSettings();
   Hide();
   return false;
+}
+
+
+void
+MoeSettingsWindow::_UpdateWakeStatus(void)
+{
+  std::vector<MoeWake::Features> recordings;
+  float threshold;
+  bool recorded = MoeWake::Load(recordings, &threshold);
+  fWakeCheck->SetValue(recorded && MoeWake::IsEnabled()
+                       ? B_CONTROL_ON : B_CONTROL_OFF);
+  fWakeStatus->SetText(recorded ? B_TRANSLATE("Recorded")
+                                : B_TRANSLATE("Not recorded yet"));
 }

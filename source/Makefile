@@ -55,7 +55,7 @@ SRCS=	MoeForwardFilter.cpp \
 	MoeGuideTools.cpp \
 	MoeAudio.cpp \
 	MoeGeminiClient.cpp \
-	MoeVoice.cpp MoeDebugLog.cpp \
+	MoeVoice.cpp MoeDebugLog.cpp MoeWake.cpp \
 	MoeApplication.cpp
 
 #	specify the resource files to use

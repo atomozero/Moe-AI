@@ -9,6 +9,8 @@
 //  (at your option) any later version.
 //
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +33,7 @@
 #include "MoeDebugLog.h"
 #include "MoeJsonHelper.h"
 #include "MoeGuideTools.h"
+#include "MoeActiveWindowWatcher.h"
 
 using namespace BPrivate::Network;
 
@@ -69,7 +72,11 @@ const char* MoeGuideTools::kActionsPrompt =
   "\"open_app\": target is the application name (for example "
   "WebPositive, Tracker, Terminal, StyledEdit, Mail, MediaPlayer). "
   "\"switch_to\": target is part of the title of the window to bring to "
-  "the front. \"close_window\": closes the active window. \"click\", "
+  "the front. \"close_window\": closes the active window. "
+  "\"move_window\": moves the window the user is using; target is where: "
+  "top_left, top_right, bottom_left, bottom_right, center, left_half, "
+  "right_half or full (the whole screen); or x and y say where its top "
+  "left corner goes. \"click\", "
   "\"double_click\", \"right_click\": x and y say where, as for "
   "pointing, on something visible in the screenshot. \"type\": target is "
   "the exact text to type in the active window. \"key\": target is a key "
@@ -84,7 +91,8 @@ const char* MoeGuideTools::kActionsPrompt =
 
 const char* MoeGuideTools::kActionsSchemaFields =
   "\"action\":{\"type\":\"string\",\"enum\":[\"none\",\"open_app\","
-  "\"switch_to\",\"close_window\",\"click\",\"double_click\","
+  "\"switch_to\",\"close_window\",\"move_window\",\"click\","
+  "\"double_click\","
   "\"right_click\",\"type\",\"key\",\"scroll_up\",\"scroll_down\"]},"
   "\"target\":{\"type\":\"string\"},";
 
@@ -644,6 +652,8 @@ MoeGuideTools::Act(const BString& action, const BString& target,
     return _SwitchTo(target);
   if (action == "close_window")
     return _Key("alt+w");
+  if (action == "move_window")
+    return _MoveWindow(target, hasPoint, point);
   if (action == "type") {
     BString args("{\"chars\":\"");
     args << MoeJsonHelper::Escape(target.String()) << "\"}";
@@ -674,4 +684,101 @@ MoeGuideTools::Act(const BString& action, const BString& target,
   }
   moe_log("action", "unknown action \"%s\"", action.String());
   return false;
+}
+
+
+// The window the user is using, as Moe's watcher sees it, moved with
+// Pippo's move_window (it needs its team and index)
+bool
+MoeGuideTools::_MoveWindow(const BString& where, bool hasPoint,
+                           BPoint point)
+{
+  MoeActiveWindowWatcher* watcher = MoeActiveWindowWatcher::Watcher();
+  watcher->Lock();
+  bool active = watcher->IsActive();
+  BString app(watcher->CurrentApp()), title(watcher->CurrentWin());
+  BRect frame = watcher->CurrentFrame();
+  watcher->Unlock();
+  if (!active || !frame.IsValid()) {
+    moe_log("action", "move: no active window");
+    return false;
+  }
+
+  // Its team and index, from Pippo's list of windows
+  BString result = _CallPippo("list_windows", "{}");
+  BString list;
+  int32 at = result.FindFirst("\"text\":\"");
+  if (at >= 0)
+    list = _StringMember(result.String() + at, "text");
+  double team = -1, index = -1;
+  int32 from = 0;
+  BString wantApp(app), wantTitle(title);
+  wantApp.ToLower();
+  while ((from = list.FindFirst("{\"app\":", from)) >= 0) {
+    int32 end = list.FindFirst("\"frame\"", from);
+    BString entry;
+    list.CopyInto(entry, from, (end > from ? end : list.Length()) - from);
+    from += 7;
+    BString entryApp = _StringMember(entry, "app");
+    entryApp.ToLower();
+    if (entryApp != wantApp || _StringMember(entry, "title") != wantTitle)
+      continue;
+    _NumberAfterKey(entry, "\"team\"", &team);
+    _NumberAfterKey(entry, "\"index\"", &index);
+    break;
+  }
+  if (team < 0 || index < 0) {
+    moe_log("action", "move: \"%s\" not in the window list",
+            title.String());
+    return false;
+  }
+
+  // The frame is the inside of the window: leave room for its tab and
+  // borders, and for the Deskbar at the top
+  BRect screen = BScreen().Frame();
+  const float border = 5, tab = 22, deskbar = 24;
+  BRect area(screen.left + border, screen.top + tab + deskbar,
+             screen.right - border, screen.bottom - border);
+  float width = std::min(frame.Width(), area.Width());
+  float height = std::min(frame.Height(), area.Height());
+  BPoint corner;
+  BString place(where);
+  place.ToLower();
+  place.ReplaceAll(" ", "_");
+  if (place == "full" || place == "maximize" || place == "fullscreen") {
+    corner = area.LeftTop();
+    width = area.Width();
+    height = area.Height();
+  } else if (place == "left_half" || place == "right_half") {
+    width = floorf((area.Width() - 2 * border) / 2);
+    height = area.Height();
+    corner = BPoint(place == "left_half" ? area.left
+                    : area.right - width, area.top);
+  } else if (place == "top_left") {
+    corner = area.LeftTop();
+  } else if (place == "top_right") {
+    corner = BPoint(area.right - width, area.top);
+  } else if (place == "bottom_left") {
+    corner = BPoint(area.left, area.bottom - height);
+  } else if (place == "bottom_right") {
+    corner = BPoint(area.right - width, area.bottom - height);
+  } else if (place == "center" || place == "centre") {
+    corner = BPoint(floorf(area.left + (area.Width() - width) / 2),
+                    floorf(area.top + (area.Height() - height) / 2));
+  } else if (hasPoint) {
+    corner = BPoint(std::min(std::max(point.x, area.left),
+                             area.right - width),
+                    std::min(std::max(point.y, area.top),
+                             area.bottom - height));
+  } else {
+    moe_log("action", "move: unknown place \"%s\"", where.String());
+    return false;
+  }
+
+  BString args;
+  args.SetToFormat("{\"team\":%.0f,\"index\":%.0f,\"left\":%.0f,"
+                   "\"top\":%.0f,\"right\":%.0f,\"bottom\":%.0f}", team, index,
+                   corner.x, corner.y, corner.x + width, corner.y + height);
+  moe_log("action", "move \"%s\" to %s", title.String(), args.String());
+  return _Input("move_window", args);
 }

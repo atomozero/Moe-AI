@@ -15,12 +15,15 @@
 
 #include <Looper.h>
 #include <Rect.h>
+#include <Messenger.h>
 #include <String.h>
+#include <vector>
 
 class BMessageRunner;
 class MoeVoiceBalloon;
 class MoeVoicePlayer;
 class MoeVoiceRecorder;
+class MoeWakeListener;
 
 
 // A click on Moe (or Moe-AI --listen) starts listening; Moe answers in
@@ -39,7 +42,9 @@ private:
   MoeVoiceController(void);
   virtual ~MoeVoiceController(void);
 
-  void _Toggle(void);
+  void _Toggle(bool wake);
+  void _UpdateWake(void);
+  void _WakeSegment(BMessage* msg);
   void _Heard(void);
   void _Say(const char* text, bool status);
   void _HideLater(bigtime_t delay);
@@ -55,6 +60,15 @@ private:
   BString           fAnswer;
   bigtime_t         fListenStart;
   bool              fHeardShown;   // the question is in the chat already
+  // Wake word: the listener, the recordings to compare with, and the
+  // record window while recording
+  MoeWakeListener*  fWake;
+  std::vector<std::vector<float> > fWakeWords;
+  float             fWakeThreshold;
+  bool              fWakeOn;
+  bool              fWakePending;  // heard, the toggle is on its way
+  status_t          fWakeError;
+  BMessenger        fRecordTo;
 };
 
 

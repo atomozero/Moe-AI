@@ -20,7 +20,9 @@
 class BTabView;
 class BTextControl;
 class BTextView;
+class BBox;
 class BMenuField;
+class BStringView;
 class BCheckBox;
 class BButton;
 class BListView;
@@ -95,6 +97,14 @@ private:
 
   // Voice tab
   BCheckBox*    fTtsEnabledCheck;
+  BCheckBox*    fWakeCheck;
+  // Only the box of the service chosen is shown: the screen is small
+  BBox*         fGeminiBox;
+  BBox*         fLocalBox;
+  bool          fGeminiHidden;
+  bool          fLocalHidden;
+  BStringView*  fWakeStatus;
+  void _UpdateWakeStatus(void);
   BMenuField*   fVoiceField;
   BMenuField*   fSpeedField;
 

@@ -69,6 +69,7 @@ private:
   bool    _Input(const char* name, const BString& argsJson);
   bool    _OpenApp(const BString& name);
   bool    _SwitchTo(const BString& title);
+  bool    _MoveWindow(const BString& where, bool hasPoint, BPoint point);
   bool    _Key(const BString& keys);
   bool    _Click(BPoint point, const char* button, int count);
 

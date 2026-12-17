@@ -281,6 +281,8 @@ MoeApplication::ReadyToRun(void)
       moe_log("app", "starting Pippo: %s", strerror(status));
     }
   MoeDebugLog::RestoreWindow();
+  // The wake word, if it is on
+  MoeVoiceController::Controller()->PostMessage(MOE_WAKE_RELOAD);
   moe_log("app", "Moe-AI started, %" B_PRId32 " mascot(s)",
           mMascotManager.CountMascots());
 
@@ -409,6 +411,8 @@ MoeApplication::MessageReceived(BMessage *msg)
       break;
 
     case MOE_VOICE_CANCEL:
+    case MOE_WAKE_RELOAD:
+    case MOE_WAKE_RECORD:
       MoeVoiceController::Controller()->PostMessage(msg);
       break;
 

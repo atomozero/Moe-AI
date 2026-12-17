@@ -23,6 +23,7 @@
 #include "MoeAudio.h"
 #include "MoeGeminiClient.h"
 #include "MoeVoice.h"
+#include "MoeWake.h"
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "Voice"
@@ -217,7 +218,12 @@ MoeVoiceController::MoeVoiceController(void)
     fHideTimer(NULL),
     fHideSerial(0),
     fListenStart(0),
-    fHeardShown(false)
+    fHeardShown(false),
+    fWake(NULL),
+    fWakeThreshold(0),
+    fWakeOn(false),
+    fWakePending(false),
+    fWakeError(B_OK)
 {
 }
 
@@ -225,6 +231,7 @@ MoeVoiceController::MoeVoiceController(void)
 MoeVoiceController::~MoeVoiceController(void)
 {
   delete fHideTimer;
+  delete fWake;
   delete fRecorder;
   delete fPlayer;
   if (fBalloon != NULL && fBalloon->Lock())
@@ -290,8 +297,13 @@ MoeVoiceController::_Done(void)
 
 
 void
-MoeVoiceController::_Toggle(void)
+MoeVoiceController::_Toggle(bool wake)
 {
+  if (wake && fState == SPEAKING) {
+    // "Hey Moe" while she talks: stop, and listen to the new question
+    moe_log("voice", "stopped by the wake word");
+    _Done();
+  }
   switch (fState) {
     case IDLE:
     {
@@ -304,6 +316,9 @@ MoeVoiceController::_Toggle(void)
       }
       if (fRecorder == NULL)
         fRecorder = new MoeVoiceRecorder(BMessenger(this));
+      // One of them at a time on the microphone
+      if (fWake != NULL)
+        fWake->Stop();
       status_t status = fRecorder->Start();
       if (status != B_OK) {
         moe_log("voice", "microphone: %s", strerror(status));
@@ -374,16 +389,40 @@ MoeVoiceController::MessageReceived(BMessage* msg)
   switch (msg->what) {
     case MOE_VOICE_TOGGLE:
     {
-      moe_log("voice", "click");
+      bool wake = msg->GetBool("wake", false);
+      moe_log("voice", wake ? "wake word" : "click");
+      fWakePending = false;
       BRect frame;
       if (msg->FindRect("mascot_frame", &frame) == B_OK)
         fMascot = frame;
-      _Toggle();
+      _Toggle(wake);
       break;
     }
 
     case MOE_VOICE_HEARD:
       _Heard();
+      break;
+
+    case MOE_WAKE_SEGMENT:
+      _WakeSegment(msg);
+      break;
+
+    case MOE_WAKE_RELOAD:
+      fWakeOn = MoeWake::IsEnabled();
+      if (!MoeWake::Load(fWakeWords, &fWakeThreshold))
+        fWakeWords.clear();
+      fWakeError = B_OK;
+      moe_log("wake", "%s, %d recordings, threshold %.2f",
+              fWakeOn ? "on" : "off", (int)fWakeWords.size(),
+              fWakeThreshold);
+      break;
+
+    case MOE_WAKE_RECORD:
+      if (msg->GetBool("start", false))
+        msg->FindMessenger("reply_to", &fRecordTo);
+      else
+        fRecordTo = BMessenger();
+      fWakeError = B_OK;
       break;
 
     case MOE_VOICE_CANCEL:
@@ -498,4 +537,71 @@ MoeVoiceController::MessageReceived(BMessage* msg)
       BLooper::MessageReceived(msg);
       break;
   }
+  _UpdateWake();
+}
+
+
+// Listening for the wake word whenever the microphone is free for it
+void
+MoeVoiceController::_UpdateWake(void)
+{
+  bool want = (fRecordTo.IsValid() || (fWakeOn && !fWakeWords.empty()))
+    && fState != LISTENING && !fWakePending;
+  if (!want) {
+    if (fWake != NULL && fWake->IsRunning() && fState != LISTENING)
+      fWake->Stop();
+    return;
+  }
+  if (fWake == NULL)
+    fWake = new MoeWakeListener(BMessenger(this));
+  if (fWake->IsRunning() || fWakeError != B_OK)
+    return;
+  status_t status = fWake->Start();
+  if (status != B_OK) {
+    fWakeError = status;          // not again until something changes
+    moe_log("wake", "microphone: %s", strerror(status));
+  }
+}
+
+
+void
+MoeVoiceController::_WakeSegment(BMessage* msg)
+{
+  const void* pcm;
+  ssize_t size;
+  if (msg->FindData("pcm", B_RAW_TYPE, &pcm, &size) != B_OK)
+    return;
+  bigtime_t start = system_time();
+  MoeWake::Features features;
+  MoeWake::Extract((const int16*)pcm, size / 2, features);
+  double seconds = size / 2.0 / MoeVoiceRecorder::kRate;
+
+  if (fRecordTo.IsValid()) {
+    BMessage sample(MOE_WAKE_SAMPLE);
+    sample.AddData("features", B_RAW_TYPE, features.data(),
+                   features.size() * sizeof(float));
+    fRecordTo.SendMessage(&sample);
+    moe_log("wake", "recording: %.2f s", seconds);
+    return;
+  }
+  if (fWakeWords.empty() || (fState != IDLE && fState != SPEAKING))
+    return;
+
+  float best = 1e9;
+  for (size_t i = 0; i < fWakeWords.size(); i++)
+    best = std::min(best, MoeWake::Distance(features, fWakeWords[i]));
+  bool wake = best < fWakeThreshold;
+  moe_log("wake", "heard %.2f s: distance %.2f, threshold %.2f%s "
+          "(%.0f ms)", seconds, best, fWakeThreshold,
+          wake ? ": it's me!" : "", (system_time() - start) / 1000.0);
+  if (!wake)
+    return;
+
+  // As a click on Moe: the application adds where she is
+  fWakePending = true;
+  if (fWake != NULL)
+    fWake->Stop();
+  BMessage toggle(MOE_VOICE_TOGGLE);
+  toggle.AddBool("wake", true);
+  be_app->PostMessage(&toggle);
 }
