@@ -105,6 +105,12 @@ enum
   MOE_VOICE_ERROR                 = 'Mver',
   MOE_VOICE_PLAYED                = 'Mvpd',
   MOE_VOICE_HIDE                  = 'Mvhi',
+  // A double click: the first click started listening, drop it
+  MOE_VOICE_CANCEL                = 'Mvcn',
+  // To the chat bubble: "heard" and "text" of a voice exchange
+  MOE_VOICE_TRANSCRIPT            = 'Mvtr',
+  // To the chat bubble, when it is open: "text" of a voice status
+  MOE_VOICE_STATUS                = 'Mvst',
 };
 
 

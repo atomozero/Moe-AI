@@ -57,6 +57,7 @@ private:
   void     _Feed(const void* data, size_t size,
                  const media_raw_audio_format& format);
   void     _Frame(float rms);
+  void     _Judge(float rms);
 
   BMessenger      fTarget;
   BMediaRecorder* fRecorder;

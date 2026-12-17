@@ -39,6 +39,7 @@
 #include <Catalog.h>
 #include <fs_attr.h>
 #include "MoeDefs.h"
+#include "MoeDebugLog.h"
 #include "MoeAppUtils.h"
 #include "MoeUtils.h"
 #include "MoeProperty.h"
@@ -59,6 +60,7 @@ enum {
   kMsgPollSelect     = 'SpSl',
   kMsgDrawSelect     = 'SdSl',
   kMsgDebugToggle    = 'SdTg',
+  kMsgActivityToggle = 'SaTg',
   kMsgMascotSelect   = 'SmcS',
   kMsgMascotActivate = 'SmcA',
   kMsgMascotAdd      = 'SmcD',
@@ -348,6 +350,9 @@ MoeSettingsWindow::MoeSettingsWindow(void)
   fDebugFrameCheck = new BCheckBox("debug_frame",
                                    B_TRANSLATE("Debug frame visible"),
                                    new BMessage(kMsgDebugToggle));
+  fActivityCheck = new BCheckBox("activity_window",
+                                 B_TRANSLATE("Activity window (debug)"),
+                                 new BMessage(kMsgActivityToggle));
 
   // Layout: top half is list + preview side by side, bottom is settings
   BLayoutBuilder::Group<>(mascotTab, B_VERTICAL, 4)
@@ -370,7 +375,11 @@ MoeSettingsWindow::MoeSettingsWindow(void)
       .Add(fRedrawField)
       .AddGlue()
     .End()
-    .Add(fDebugFrameCheck)
+    .AddGroup(B_HORIZONTAL, 8)
+      .Add(fDebugFrameCheck)
+      .Add(fActivityCheck)
+      .AddGlue()
+    .End()
   .End();
 
   tabView->AddTab(mascotTab);
@@ -751,6 +760,7 @@ MoeSettingsWindow::_LoadSettings(void)
 
   // Debug frame
   fDebugFrameCheck->SetValue(property->IsDebugFrameVisible() ? 1 : 0);
+  fActivityCheck->SetValue(MoeDebugLog::IsWindowEnabled() ? 1 : 0);
 
   // Load TTS settings
   BString ttsEnabled = _ReadConfigString("tts_enabled", "0");
@@ -1002,6 +1012,10 @@ MoeSettingsWindow::MessageReceived(BMessage* msg)
       MoeProperty::Property()->PostMessage(&dbgMsg);
       break;
     }
+
+    case kMsgActivityToggle:
+      MoeDebugLog::SetWindowEnabled(fActivityCheck->Value() != 0);
+      break;
 
     case kMsgTtsToggle:
       _WriteConfigFile("tts_enabled",

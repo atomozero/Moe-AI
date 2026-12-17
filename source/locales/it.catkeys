@@ -1,4 +1,4 @@
-1	Italian	application/x-vnd.atomozero.Moe-AI	3105141189
+1	Italian	application/x-vnd.atomozero.Moe-AI	1994105840
 {0, plural,one{# second}other{# seconds}}	MascotMenu		{0, plural,one{# secondo}other{# secondi}}
 About	MascotMenu		Informazioni
 bottom	MascotMenu		fondo
@@ -57,3 +57,9 @@ Could not reach Gemini. Check the internet connection.	GeminiClient		Non riesco 
 No Gemini API key: save it in ~/config/settings/Moe-AI/gemini_api_key	GeminiClient		Manca la chiave API di Gemini: salvala in ~/config/settings/Moe-AI/gemini_api_key
 Gemini gave no answer	GeminiClient		Gemini non ha risposto
 Moe got lost looking at the screen. Try asking again.	GeminiClient		Mi sono persa guardando lo schermo. Riprova a chiedermelo.
+Activity window (debug)	SettingsWindow		Finestra delle attività (debug)
+Moe-AI activity	DebugLog		Attività di Moe-AI
+Follow new lines	DebugLog		Segui le nuove righe
+Copy all	DebugLog		Copia tutto
+Clear	DebugLog		Svuota
+You: 	BubbleWindow		Tu: 

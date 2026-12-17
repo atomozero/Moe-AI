@@ -88,6 +88,7 @@ private:
   BMenuField*           fPollingField;
   BMenuField*           fRedrawField;
   BCheckBox*            fDebugFrameCheck;
+  BCheckBox*            fActivityCheck;
 
   // Mascot entry_refs (parallel to list items)
   BList                 fMascotRefs;

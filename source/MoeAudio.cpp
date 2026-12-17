@@ -152,17 +152,19 @@ moe_make_wav(const int16* samples, size_t count, uint32 rate,
 
 // 20 ms frames at 16 kHz
 static const int32 kFrameSamples = MoeVoiceRecorder::kRate / 50;
-// Dropped while the microphone settles
+// While the microphone settles: kept, but not used to detect speech
 static const int32 kWarmupSamples = MoeVoiceRecorder::kRate / 4;
 // Then 0.5 s set the level of the room (TV, fan)
 static const int32 kCalibrationFrames = 25;
-// Speech: 3 loud frames in a row; end: 1.3 s of quiet after speech;
+// Speech: 3 loud frames in a row; end: 1 s of quiet after speech;
 // give up after 7 s of nothing and stop after 15 s anyway
 static const int32 kSpeechFrames = 3;
-static const int32 kEndQuietFrames = 65;
+static const int32 kEndQuietFrames = 50;
 static const int32 kNoSpeechFrames = 350;
 static const int32 kMaxFrames = 750;
 static const float kMinThreshold = 0.025f;
+// Louder than this is a voice close to the microphone, not the room
+static const float kSpeechLevel = 0.06f;
 
 
 MoeVoiceRecorder::MoeVoiceRecorder(BMessenger target)
@@ -310,17 +312,31 @@ MoeVoiceRecorder::_Feed(const void* data, size_t size,
     float s = fAcc / fAccCount;
     fAcc = 0;
     fAccCount = 0;
-    // DC blocker, cut-off about 25 Hz
+    // DC blocker, cut-off about 25 Hz; it starts from the first sample,
+    // or the jump from 0 to the input's offset would be a click
     float in = s;
+    if (fWarmup == kWarmupSamples)
+      fLastIn = in;
     s = in - fLastIn + 0.99f * fLastOut;
     fLastIn = in;
     fLastOut = s;
+
+    s = std::max(-1.0f, std::min(1.0f, s));
     if (fWarmup > 0) {
+      // While the microphone settles the audio is kept, faded in over
+      // 20 ms, but not used to tell speech from the room
+      int32 done = kWarmupSamples - fWarmup;
+      if (done < kFrameSamples)
+        s *= (float)done / kFrameSamples;
       fWarmup--;
+      out[used++] = (int16)lrintf(s * 32767);
+      if (used == 512) {
+        fPcm.Write(out, used * 2);
+        used = 0;
+      }
       continue;
     }
 
-    s = std::max(-1.0f, std::min(1.0f, s));
     out[used++] = (int16)lrintf(s * 32767);
     if (used == 512) {
       fPcm.Write(out, used * 2);
@@ -339,22 +355,8 @@ MoeVoiceRecorder::_Feed(const void* data, size_t size,
 
 
 void
-MoeVoiceRecorder::_Frame(float rms)
+MoeVoiceRecorder::_Judge(float rms)
 {
-  int32 frame = fFrames++;
-  bool done = false;
-
-  if (frame < kCalibrationFrames) {
-    fCalibration[frame] = rms;
-    if (frame == kCalibrationFrames - 1) {
-      // The quieter half of the first half second: the user may have
-      // started talking right away
-      std::sort(fCalibration, fCalibration + kCalibrationFrames);
-      fThreshold = std::max(kMinThreshold,
-                            fCalibration[kCalibrationFrames / 2] * 3.0f);
-    }
-  }
-
   if (rms > fThreshold) {
     fQuietRun = 0;
     if (++fLoudRun >= kSpeechFrames)
@@ -362,6 +364,43 @@ MoeVoiceRecorder::_Frame(float rms)
   } else {
     fLoudRun = 0;
     fQuietRun++;
+  }
+}
+
+
+void
+MoeVoiceRecorder::_Frame(float rms)
+{
+  int32 frame = fFrames++;
+  bool done = false;
+
+  if (frame < kCalibrationFrames) {
+    // Nothing is judged until the level of the room is known: against
+    // the bare minimum, a TV sounds like speech
+    fCalibration[frame] = rms;
+    if (frame < kCalibrationFrames - 1)
+      return;
+
+    // The level of the room: three times its median. But when the user
+    // started talking right away, the median is their voice and all
+    // after it would sound quiet (the question cut after a second):
+    // then the threshold is kept under their voice.
+    float sorted[kCalibrationFrames];
+    memcpy(sorted, fCalibration, sizeof(sorted));
+    std::sort(sorted, sorted + kCalibrationFrames);
+    float median = sorted[kCalibrationFrames / 2];
+    float low = sorted[kCalibrationFrames / 10];
+    float high = sorted[kCalibrationFrames * 9 / 10];
+    fThreshold = median * 3.0f;
+    if (high > kSpeechLevel)
+      fThreshold = std::min(fThreshold, std::max(high * 0.3f, low * 2.0f));
+    fThreshold = std::max(kMinThreshold, fThreshold);
+
+    // Now judge the first half second, in order
+    for (int32 i = 0; i < kCalibrationFrames; i++)
+      _Judge(fCalibration[i]);
+  } else {
+    _Judge(rms);
   }
 
   if (fSpeech && fQuietRun >= kEndQuietFrames)

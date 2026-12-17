@@ -45,6 +45,8 @@ public:
   void SetError(const char* text);
   void SetToolProgress(const char* toolName);
   void SetBusy(bool busy);
+  // A question asked by voice and Moe's answer, added to the chat
+  void AddVoiceExchange(const char* heard, const char* answer);
 
   // A screen point the bubble must not cover (e.g. where Moe is
   // pointing). None by default.
@@ -61,6 +63,7 @@ public:
 
 protected:
   virtual void MessageReceived(BMessage* msg);
+  virtual void DispatchMessage(BMessage* msg, BHandler* target);
   virtual bool QuitRequested(void);
   virtual void Hide(void);
   virtual void WindowActivated(bool active);

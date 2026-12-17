@@ -22,6 +22,7 @@
 #include <Screen.h>
 #include <Url.h>
 #include "MoeDefs.h"
+#include "MoeDebugLog.h"
 #include "MoeJsonHelper.h"
 #include "MoeGuideTools.h"
 
@@ -211,7 +212,7 @@ MoeGuideTools::Tools(bool refresh)
         fTools.Add(all.StringAt(i));
     }
   } catch (...) {
-    fprintf(stderr, "Failed to fetch tool schemas from Pippo\n");
+    moe_log("pippo", "cannot read the tool list");
   }
   return fTools;
 }
@@ -230,10 +231,13 @@ MoeGuideTools::Call(const char* name, const BString& argsJson,
     return _TextResult("tool not available in guide mode", true);
   }
 
+  bigtime_t start = system_time();
   BString result = _CallPippo(name, argsJson);
   if (result.FindFirst("\"isError\":true") >= 0
       || MoeJsonHelper::FindArray(result, "content").Length() == 0)
     *isError = true;
+  moe_log("pippo", "%s %s: %s in %.2f s", name, argsJson.String(),
+          *isError ? "error" : "ok", (system_time() - start) / 1000000.0);
   if (strcmp(name, "screenshot") == 0
       || strcmp(name, "screenshot_region") == 0)
     _RememberScreenshot(result);
@@ -314,6 +318,7 @@ MoeGuideTools::_PointAt(const BString& argsJson, bool* isError)
     return _TextResult(text, true);
   }
 
+  moe_log("point", "at %.0f,%.0f on the screen", point.x, point.y);
   BMessage msg(MOE_POINT_AT);
   msg.AddPoint("point", point);
   be_app_messenger.SendMessage(&msg);

@@ -29,9 +29,9 @@ class BHttpSession;
 }
 
 
-// Answers voice questions: the recorded audio and a screenshot go to
-// Gemini together, Moe points at things with point_at, and the answer
-// comes back as text and then as speech (Gemini TTS).
+// Answers voice questions in one request: the recorded audio and a
+// screenshot go to Gemini together, and the answer says what to say and
+// where to point; then it is spoken (Gemini TTS).
 //
 // MOE_VOICE_ASK ("pcm": 16 kHz mono 16-bit samples, "reply_to") ->
 //   MOE_VOICE_PROGRESS ("state"), MOE_VOICE_REPLY ("text"),
@@ -58,20 +58,28 @@ private:
 
   void    _Ask(const void* pcm, size_t size, BMessenger replyTo);
   void    _Speak(const BString& text, BMessenger replyTo);
-  BString _Post(const char* model, const BString& body, int32* status);
-  BString _Tools(void);
+  BString _Post(const char* model, const BString& body, int32* status,
+                bigtime_t timeout);
   BString _Contents(const std::vector<Turn>& current);
   void    _LoadSettings(void);
+  void    _SaveUsedUp(void);
+  bool    _IsPaused(const BString& model);
+  void    _Pause(const BString& model);
 
   BPrivate::Network::BHttpSession* fHttpSession;
   MoeGuideTools*    fGuide;
   BString           fApiKey;
   BStringList       fModels;       // first choice, then fallbacks
   int32             fModelIndex;
+  // Models whose free quota is used up, and the day it is for
+  BString           fUsedUpDay;
+  BStringList       fUsedUp;
+  // Models that were overloaded or slow, and until when to skip them
+  std::vector<std::pair<BString, bigtime_t> > fPaused;
+  BString           fLastGood;     // the model that answered last
   BString           fVoice;
   // Questions so far, each a list of turns
   std::vector<std::vector<Turn> > fHistory;
-  int32             fShotCount;
 };
 
 

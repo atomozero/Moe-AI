@@ -61,7 +61,9 @@ static const float kPadding = 10;
 static const float kGap = 2;          // between mascot and tail tip
 static const float kScreenMargin = 4;
 static const float kGripSize = 12;
-static const int32 kDefaultAutoHideSeconds = 60;
+// Closed after this long without being used (typing, clicking,
+// scrolling, the pointer over it, a new message)
+static const int32 kDefaultAutoHideSeconds = 15;
 
 
 // Draws the bubble over a copy of what is behind the window, so the
@@ -730,6 +732,8 @@ MoeBubbleWindow::ShowNear(BRect mascotFrame)
 
   Activate();
   fInput->MakeFocus(true);
+  if (!fBusy)
+    _ResetAutoHideTimer();
   Unlock();
 }
 
@@ -1213,8 +1217,8 @@ MoeBubbleWindow::SetResponse(const char* text)
   BString msg;
   msg << "Moe: " << displayText << "\n";
   _AppendStyled(msg.String(), moeColor, false);
-  if (!IsActive())
-    fUnread = true;
+  if (!fBusy)
+    _ResetAutoHideTimer();
 
   // Speak the response
   _SpeakText(displayText.String(), lang.String());
@@ -1228,8 +1232,46 @@ MoeBubbleWindow::SetError(const char* text)
   BString msg;
   msg << text << "\n";
   _AppendStyled(msg.String(), red, true);
-  if (!IsActive())
-    fUnread = true;
+  if (!fBusy)
+    _ResetAutoHideTimer();
+}
+
+
+void
+MoeBubbleWindow::AddVoiceExchange(const char* heard, const char* answer)
+{
+  // What was said to Moe by voice, and her answer, as in the chat
+  if (heard != NULL && heard[0] != '\0') {
+    rgb_color userColor = {0, 0, 160, 255};
+    BString userMsg;
+    userMsg << "\xf0\x9f\x8e\xa4 " << B_TRANSLATE("You: ") << heard << "\n";
+    _AppendStyled(userMsg.String(), userColor, true);
+  }
+  if (answer != NULL && answer[0] != '\0') {
+    rgb_color moeColor = {0, 100, 60, 255};
+    BString msg;
+    msg << "\xf0\x9f\x8e\xa4 Moe: " << answer << "\n";
+    _AppendStyled(msg.String(), moeColor, false);
+  }
+  if (!IsHidden() && !fBusy)
+    _ResetAutoHideTimer();
+}
+
+
+void
+MoeBubbleWindow::DispatchMessage(BMessage* msg, BHandler* target)
+{
+  // Any use of the bubble puts off closing it
+  switch (msg->what) {
+    case B_KEY_DOWN:
+    case B_MOUSE_DOWN:
+    case B_MOUSE_WHEEL_CHANGED:
+    case B_MOUSE_MOVED:
+      if (!fBusy && fAutoHideTimer != NULL)
+        _ResetAutoHideTimer();
+      break;
+  }
+  BWindow::DispatchMessage(msg, target);
 }
 
 
@@ -1349,6 +1391,30 @@ MoeBubbleWindow::MessageReceived(BMessage* msg)
       FollowMascot();
       break;
 
+    case MOE_VOICE_STATUS:
+    {
+      const char* text;
+      if (msg->FindString("text", &text) == B_OK) {
+        rgb_color gray = {150, 150, 150, 255};
+        BString line;
+        line << "\xf0\x9f\x8e\xa4 " << text << "\n";
+        _AppendStyled(line.String(), gray, false);
+        if (!fBusy)
+          _ResetAutoHideTimer();
+      }
+      break;
+    }
+
+    case MOE_VOICE_TRANSCRIPT:
+    {
+      const char* heard = NULL;
+      const char* text = NULL;
+      msg->FindString("heard", &heard);
+      msg->FindString("text", &text);
+      AddVoiceExchange(heard, text);
+      break;
+    }
+
     case kMsgAutoHide:
     {
       _StopAutoHideTimer();  // the one-shot runner has fired
@@ -1390,13 +1456,10 @@ MoeBubbleWindow::QuitRequested(void)
 void
 MoeBubbleWindow::WindowActivated(bool active)
 {
-  if (active) {
-    fUnread = false;
+  if (active)
     fInput->MakeFocus(true);
-    _StopAutoHideTimer();
-  } else if (!fBusy) {
+  if (!fBusy)
     _ResetAutoHideTimer();
-  }
   BWindow::WindowActivated(active);
 }
 
@@ -1413,9 +1476,10 @@ MoeBubbleWindow::WorkspaceActivated(int32 workspace, bool active)
 bool
 MoeBubbleWindow::_CanAutoHide(void) const
 {
-  // Never hide a bubble that is working, holds an answer the user has
-  // not looked at yet, has the focus or has the pointer over it.
-  if (fBusy || fUnread || IsActive())
+  // Never hide a bubble that is working or has the pointer over it;
+  // otherwise it goes after the delay without being used, even with
+  // the focus
+  if (fBusy)
     return false;
   BPoint where;
   uint32 buttons;

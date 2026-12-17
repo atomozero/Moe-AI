@@ -41,6 +41,7 @@
 #include <Catalog.h>
 #include <NodeInfo.h>
 #include "MoeDefs.h"
+#include "MoeDebugLog.h"
 #include "MoeUtils.h"
 #include "MoeConsole.h"
 #include "MoeMascot.h"
@@ -275,7 +276,13 @@ MoeApplication::ReadyToRun(void)
   // Moe sees the screen through Pippo
   if (mMascotManager.CountMascots() > 0
       && ! be_roster->IsRunning(kPippoSignature))
-    be_roster->Launch(kPippoSignature);
+    {
+      status_t status = be_roster->Launch(kPippoSignature);
+      moe_log("app", "starting Pippo: %s", strerror(status));
+    }
+  MoeDebugLog::RestoreWindow();
+  moe_log("app", "Moe-AI started, %" B_PRId32 " mascot(s)",
+          mMascotManager.CountMascots());
 
   this->PostMessage(MOE_EXAMINE_QUIT_REQUESTED);
 
@@ -375,6 +382,7 @@ MoeApplication::MessageReceived(BMessage *msg)
 	// keep the chat bubble away from it
 	BPoint point;
 	if (msg->FindPoint("point", &point) == B_OK) {
+	  moe_log("app", "pointer marker at %.0f,%.0f", point.x, point.y);
 	  MoePointerMarker::Marker()->ShowAt(point);
 	  MoeBubbleWindow* bubble = MoeBubbleWindow::WindowIfExists();
 	  if (bubble != NULL)
@@ -395,6 +403,14 @@ MoeApplication::MessageReceived(BMessage *msg)
 	MoeVoiceController::Controller()->PostMessage(&toggle);
 	break;
       }
+
+    case MOE_VOICE_TRANSCRIPT:
+      MoeBubbleWindow::Window()->PostMessage(msg);
+      break;
+
+    case MOE_VOICE_CANCEL:
+      MoeVoiceController::Controller()->PostMessage(msg);
+      break;
 
     case MOE_CHAT_BUBBLE_OPEN:
       {

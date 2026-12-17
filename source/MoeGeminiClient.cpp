@@ -12,6 +12,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
+#include <ctime>
 #include <memory>
 #include <Catalog.h>
 #include <DataIO.h>
@@ -24,6 +26,7 @@
 #include <OS.h>
 #include <Url.h>
 #include "MoeDefs.h"
+#include "MoeDebugLog.h"
 #include "MoeActiveWindowWatcher.h"
 #include "MoeAudio.h"
 #include "MoeGuideTools.h"
@@ -38,28 +41,47 @@ using namespace BPrivate::Network;
 
 static const char* kApiBase =
   "https://generativelanguage.googleapis.com/v1beta/models/";
-// Each model has its own free daily quota: when one runs out, the next
-// one is used
+// Fastest first. Each model has its own free daily quota: when one runs
+// out, or is overloaded or slow, the next one answers
 static const char* kDefaultModels[] = {
-  "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.5-flash", NULL
+  "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash",
+  "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash",
+  "gemini-2.5-flash-lite", NULL
 };
-static const char* kTtsModel = "gemini-3.8-flash-tts";
+static const char* kTtsModels[] = {
+  "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts",
+  "gemini-3.1-flash-tts-preview", "gemini-2.5-flash-preview-tts", NULL
+};
+// A model that was overloaded or too slow is left alone for a while
+static const bigtime_t kSlowModelPause = 10 * 60 * 1000000LL;
 static const char* kDefaultVoice = "Kore";
-static const int32 kMaxSteps = 5;
 static const size_t kMaxQuestions = 6;
+// A model that has not answered by then is left for the next one
+static const bigtime_t kRequestTimeout = 12000000;
+static const int32 kTimedOut = -1;
 
 static const char* kVoicePrompt =
   "You are Moe, a cute and friendly desktop mascot living on Haiku OS "
   "(RenkuOS), and a guide for its user. The user talks to you by voice; "
   "each question comes with a screenshot of the screen as it is now. "
-  "Your answer is read aloud: answer in the user's language, in one or "
-  "two short sentences, without markdown, lists or emoji. "
-  "To show where something is, call point_at with pixel coordinates in "
-  "the most recent screenshot, and give your spoken answer in the same "
-  "reply. Use the other tools only when the screenshot is not enough. "
-  "You cannot click, type or change anything: guide the user one step "
-  "at a time. Begin your answer with what the user said, transcribed "
-  "between \xc2\xab and \xc2\xbb, then your answer.";
+  "Reply with JSON: \"heard\" is what the user said, transcribed; "
+  "\"say\" is your answer, read aloud: in the user's language, one or "
+  "two short sentences, no markdown, lists or emoji. \"point\" is true "
+  "only when the user asked where something is or what to click, and it "
+  "is visible in the screenshot; then \"x\" and \"y\" say where, from "
+  "0 to 1000 (0,0 is the top left corner, 1000,1000 the bottom right). "
+  "For a greeting, small talk or a general question, \"point\" is "
+  "false. You cannot click, type or "
+  "change anything: guide the user one step at a time.";
+
+static const char* kAnswerSchema =
+  "{\"type\":\"object\",\"properties\":{"
+  "\"heard\":{\"type\":\"string\"},"
+  "\"say\":{\"type\":\"string\"},"
+  "\"point\":{\"type\":\"boolean\"},"
+  "\"x\":{\"type\":\"number\"},"
+  "\"y\":{\"type\":\"number\"}},"
+  "\"required\":[\"heard\",\"say\",\"point\"]}";
 
 
 static MoeGeminiClient* sClient = NULL;
@@ -160,18 +182,6 @@ _MemberString(const BString& obj, const char* key)
 }
 
 
-// The items of a JSON array, without its brackets
-static BString
-_ArrayItems(const BString& array)
-{
-  BString items(array);
-  items.Trim();
-  if (items.Length() >= 2 && items[0] == '[')
-    items.Truncate(items.Length() - 1).Remove(0, 1);
-  return items;
-}
-
-
 static BString
 _ReadSetting(const char* name)
 {
@@ -213,6 +223,20 @@ _ApiError(const BString& response, int32 status)
 }
 
 
+// The day as Google counts it for the free quota (Pacific time, close
+// enough with UTC-8)
+static BString
+_Today(void)
+{
+  time_t now = time(NULL) - 8 * 3600;
+  struct tm day;
+  gmtime_r(&now, &day);
+  char buffer[16];
+  strftime(buffer, sizeof(buffer), "%Y-%m-%d", &day);
+  return BString(buffer);
+}
+
+
 static void
 _SendError(BMessenger& replyTo, const char* text)
 {
@@ -247,8 +271,7 @@ MoeGeminiClient::MoeGeminiClient(void)
   : BLooper("MoeGeminiClient"),
     fHttpSession(new BHttpSession()),
     fGuide(new MoeGuideTools()),
-    fModelIndex(0),
-    fShotCount(0)
+    fModelIndex(0)
 {
 }
 
@@ -282,7 +305,17 @@ MoeGeminiClient::_LoadSettings(void)
   if (models != fModels) {
     fModels = models;
     fModelIndex = 0;
-    fHistory.clear();
+  }
+
+  // gemini_used_up: the day, then the models whose quota is used up
+  if (fUsedUpDay.Length() == 0) {
+    BStringList lines;
+    _ReadSetting("gemini_used_up").Split("\n", true, lines);
+    if (lines.CountStrings() > 0) {
+      fUsedUpDay = lines.StringAt(0);
+      for (int32 i = 1; i < lines.CountStrings(); i++)
+        fUsedUp.Add(lines.StringAt(i));
+    }
   }
 
   fVoice = _ReadSetting("gemini_voice");
@@ -318,27 +351,6 @@ MoeGeminiClient::MessageReceived(BMessage* msg)
 }
 
 
-BString
-MoeGeminiClient::_Tools(void)
-{
-  // MCP tool objects are {"name","description","inputSchema"}; Gemini
-  // takes the same with the schema as parametersJsonSchema
-  const BStringList& tools = fGuide->Tools();
-  BString result("[{\"functionDeclarations\":[");
-  for (int32 i = 0; i < tools.CountStrings(); i++) {
-    BString tool(tools.StringAt(i));
-    tool.ReplaceAll("\"inputSchema\"", "\"parametersJsonSchema\"");
-    result << tool << ",";
-  }
-  result << "{\"name\":\"" << MoeGuideTools::kPointAtName
-         << "\",\"description\":\""
-         << MoeJsonHelper::Escape(MoeGuideTools::kPointAtDescription)
-         << "\",\"parametersJsonSchema\":" << MoeGuideTools::kPointAtSchema
-         << "}]}]";
-  return result;
-}
-
-
 // History and the current question as Gemini contents; turns of the
 // same role in a row are merged into one
 BString
@@ -371,9 +383,51 @@ MoeGeminiClient::_Contents(const std::vector<Turn>& current)
 }
 
 
+bool
+MoeGeminiClient::_IsPaused(const BString& model)
+{
+  for (size_t i = 0; i < fPaused.size(); i++) {
+    if (fPaused[i].first == model)
+      return system_time() < fPaused[i].second;
+  }
+  return false;
+}
+
+
+void
+MoeGeminiClient::_Pause(const BString& model)
+{
+  bigtime_t until = system_time() + kSlowModelPause;
+  for (size_t i = 0; i < fPaused.size(); i++) {
+    if (fPaused[i].first == model) {
+      fPaused[i].second = until;
+      return;
+    }
+  }
+  fPaused.push_back(std::make_pair(model, until));
+  moe_log("gemini", "%s left alone for 10 minutes", model.String());
+}
+
+
+void
+MoeGeminiClient::_SaveUsedUp(void)
+{
+  BString path(MOE_CONFIG_DIRECTORY);
+  path << "gemini_used_up";
+  BFile file(path.String(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+  if (file.InitCheck() != B_OK)
+    return;
+  BString text(fUsedUpDay);
+  for (int32 i = 0; i < fUsedUp.CountStrings(); i++)
+    text << "\n" << fUsedUp.StringAt(i);
+  text << "\n";
+  file.Write(text.String(), text.Length());
+}
+
+
 BString
 MoeGeminiClient::_Post(const char* model, const BString& body,
-                       int32* status)
+                       int32* status, bigtime_t timeout)
 {
   *status = 0;
   try {
@@ -381,7 +435,7 @@ MoeGeminiClient::_Post(const char* model, const BString& body,
     url << model << ":generateContent";
     BHttpRequest request(BUrl(url.String(), true));
     request.SetMethod(BHttpMethod(BHttpMethod::Post));
-    request.SetTimeout(90000000);
+    request.SetTimeout(timeout);
 
     BHttpFields fields;
     fields.AddField("x-goog-api-key", fApiKey.String());
@@ -394,7 +448,18 @@ MoeGeminiClient::_Post(const char* model, const BString& body,
     request.SetRequestBody(std::move(data), "application/json",
                            body.Length());
 
+    // Wait for the answer, but not beyond the timeout: the request's own
+    // timeout does not cover a server that is slow to answer
     BHttpResult result = fHttpSession->Execute(std::move(request));
+    bigtime_t deadline = system_time() + timeout;
+    while (!result.HasBody()) {
+      if (system_time() > deadline) {
+        fHttpSession->Cancel(result);
+        *status = kTimedOut;
+        return BString();
+      }
+      snooze(50000);
+    }
     BHttpBody& httpBody = result.Body();
     BString response;
     if (httpBody.text.has_value())
@@ -402,15 +467,36 @@ MoeGeminiClient::_Post(const char* model, const BString& body,
     *status = result.Status().code;
     return response;
   } catch (...) {
-    fprintf(stderr, "Gemini: request failed\n");
+    moe_log("gemini", "request to %s failed (network)", model);
     return BString();
   }
+}
+
+
+static double
+_Seconds(bigtime_t since)
+{
+  return (system_time() - since) / 1000000.0;
+}
+
+
+// The number for key in a JSON object, if there is one
+static bool
+_MemberNumber(const BString& obj, const char* key, double* value)
+{
+  BString raw = _Member(obj, key);
+  if (raw.Length() == 0 || raw == "null")
+    return false;
+  char* end;
+  *value = strtod(raw.String(), &end);
+  return end != raw.String();
 }
 
 
 void
 MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
 {
+  bigtime_t start = system_time();
   _LoadSettings();
   if (fApiKey.Length() == 0) {
     _SendError(replyTo, B_TRANSLATE("No Gemini API key: save it in "
@@ -429,7 +515,8 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   }
   watcher->Unlock();
 
-  // The screen goes with the question, which saves a round trip
+  // One request: the voice and the screen together, and one answer
+  // with what to say and where to point
   bool isError;
   BString shot = fGuide->Call("screenshot", "{\"max_size\":1024}",
                               &isError);
@@ -449,6 +536,10 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
     }
   }
   shot = "";
+  double shotTime = _Seconds(start);
+  moe_log("gemini", "question: %.1f s of audio, screenshot %s (%.1f s)",
+          size / (2.0 * MoeVoiceRecorder::kRate),
+          imageData.Length() > 0 ? shotInfo.String() : "missing", shotTime);
 
   BString audio;
   {
@@ -459,11 +550,8 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   }
 
   BString note(context);
-  if (imageData.Length() > 0)
-    note << "\n[Screenshot of the screen now: " << shotInfo << "]";
-  else
-    note << "\n[No screenshot available]";
-
+  note << (imageData.Length() > 0 ? "\n[Screenshot of the screen now]"
+                                  : "\n[No screenshot available]");
   Turn question;
   question.model = false;
   question.parts << "{\"inlineData\":{\"mimeType\":\"audio/wav\",\"data\":\""
@@ -474,203 +562,139 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
                    << "\",\"data\":" << imageData << "}}";
   audio = "";
   imageData = "";
-
-  // current: this question as sent; kept: what stays in the history
-  // once it is answered, without audio or images (the transcript is
-  // added when the answer arrives)
-  std::vector<Turn> current, kept;
+  std::vector<Turn> current;
   current.push_back(question);
-  kept.push_back(Turn());
-  kept[0].model = false;
 
-  BString systemInstruction("{\"parts\":[{\"text\":\"");
-  systemInstruction << MoeJsonHelper::Escape(kVoicePrompt) << "\"}]}";
-  BString tools = _Tools();
+  BString body("{\"systemInstruction\":{\"parts\":[{\"text\":\"");
+  body << MoeJsonHelper::Escape(kVoicePrompt) << "\"}]},\"contents\":"
+       << _Contents(current)
+       << ",\"generationConfig\":{\"maxOutputTokens\":2048,"
+          "\"responseMimeType\":\"application/json\","
+          "\"responseJsonSchema\":" << kAnswerSchema << ","
+          "\"thinkingConfig\":{\"thinkingLevel\":\"LOW\"}}}";
+  question.parts = "";
+  current.clear();
 
-  BString answer;
-  int32 retries = 0;
-  for (int32 step = 0; step < kMaxSteps;) {
-    if (fModelIndex >= fModels.CountStrings())
-      fModelIndex = 0;
-    BString model = fModels.StringAt(fModelIndex);
-
-    BString body("{\"systemInstruction\":");
-    body << systemInstruction << ",\"contents\":" << _Contents(current)
-         << ",\"tools\":" << tools
-         << ",\"generationConfig\":{\"maxOutputTokens\":4096,"
-            "\"thinkingConfig\":{\"thinkingLevel\":\"LOW\"}}}";
-
-    int32 status;
-    bigtime_t start = system_time();
-    BString response = _Post(model.String(), body, &status);
-    fprintf(stderr, "Gemini %s step %" B_PRId32 ": HTTP %" B_PRId32
-            " in %.1f s\n", model.String(), step, status,
-            (system_time() - start) / 1000000.0);
-
-    if (status == 429 && fModelIndex + 1 < fModels.CountStrings()) {
-      // Daily quota of this model used up: the next model, and a new
-      // conversation (thought signatures belong to the model that wrote
-      // them)
-      fModelIndex++;
-      fHistory.clear();
-      current.resize(1);
-      kept.resize(1);
+  // The models in order, skipping those whose daily quota is used up;
+  // one that is overloaded or slow is skipped for this question only
+  BString response;
+  int32 status = 0;
+  BString model;
+  BString today = _Today();
+  if (fUsedUpDay != today) {
+    fUsedUpDay = today;
+    fUsedUp.MakeEmpty();
+  }
+  // If every model left is paused, better a slow one than none
+  bool anyReady = false;
+  for (int32 n = 0; n < fModels.CountStrings(); n++) {
+    if (!fUsedUp.HasString(fModels.StringAt(n))
+        && !_IsPaused(fModels.StringAt(n)))
+      anyReady = true;
+  }
+  if (!anyReady)
+    fPaused.clear();
+  // The model that answered last comes first: the ones before it were
+  // used up, overloaded or slow
+  BStringList order;
+  if (fLastGood.Length() > 0 && fModels.HasString(fLastGood))
+    order.Add(fLastGood);
+  for (int32 n = 0; n < fModels.CountStrings(); n++) {
+    if (fModels.StringAt(n) != fLastGood)
+      order.Add(fModels.StringAt(n));
+  }
+  for (int32 n = 0; n < order.CountStrings(); n++) {
+    model = order.StringAt(n);
+    if (fUsedUp.HasString(model) || _IsPaused(model))
       continue;
-    }
-    if ((status == 0 || status == 500 || status == 503) && retries < 2) {
-      retries++;
-      snooze(2000000 * retries);
-      continue;
-    }
-    if (status != 200) {
-      _SendError(replyTo, _ApiError(response, status).String());
-      return;
-    }
-    step++;
-
-    BStringList candidates;
-    MoeJsonHelper::SplitObjects(_Member(response, "candidates"),
-                                candidates);
-    BString content = candidates.CountStrings() > 0
-      ? _Member(candidates.StringAt(0), "content") : BString();
-    BString partsArray = _Member(content, "parts");
-    if (partsArray.Length() == 0) {
-      BString reason = candidates.CountStrings() > 0
-        ? _MemberString(candidates.StringAt(0), "finishReason")
-        : _MemberString(_Member(response, "promptFeedback"), "blockReason");
-      BString text(B_TRANSLATE("Gemini gave no answer"));
-      if (reason.Length() > 0)
-        text << " (" << reason << ")";
-      _SendError(replyTo, text.String());
-      return;
-    }
-
-    // The model turn goes back exactly as it came (thought signatures)
-    Turn modelTurn;
-    modelTurn.model = true;
-    modelTurn.parts = _ArrayItems(partsArray);
-    current.push_back(modelTurn);
-    kept.push_back(modelTurn);
-
-    BStringList parts;
-    MoeJsonHelper::SplitObjects(partsArray, parts);
-    Turn results, keptResults;
-    results.model = keptResults.model = false;
-    BString text;
-    for (int32 i = 0; i < parts.CountStrings(); i++) {
-      const BString& part = parts.StringAt(i);
-      BString call = _Member(part, "functionCall");
-      if (call.Length() == 0) {
-        if (_Member(part, "thought") != "true")
-          text << _MemberString(part, "text");
-        continue;
-      }
-
-      BString name = _MemberString(call, "name");
-      BString id = _MemberString(call, "id");
-      BString args = _Member(call, "args");
-      if (args.Length() == 0)
-        args = "{}";
-
-      BMessage progress(MOE_VOICE_PROGRESS);
-      progress.AddString("tool", name);
-      replyTo.SendMessage(&progress);
-
-      bool failed;
-      BString result = fGuide->Call(name.String(), args, &failed);
-
-      // MCP content -> functionResponse: the text joined, images as
-      // parts of the response
-      BString resultText, images;
-      BStringList blocks;
-      MoeJsonHelper::SplitObjects(MoeJsonHelper::FindArray(result,
-                                                            "content"),
-                                  blocks);
-      for (int32 b = 0; b < blocks.CountStrings(); b++) {
-        const BString& block = blocks.StringAt(b);
-        BString type = _MemberString(block, "type");
-        if (type == "text") {
-          if (resultText.Length() > 0)
-            resultText << "\n";
-          resultText << _MemberString(block, "text");
-        } else if (type == "image") {
-          BString shotName;
-          shotName.SetToFormat("shot%" B_PRId32 ".png", ++fShotCount);
-          if (images.Length() > 0)
-            images << ",";
-          images << "{\"inlineData\":{\"mimeType\":\""
-                 << _MemberString(block, "mimeType") << "\",\"data\":"
-                 << _Member(block, "data") << ",\"displayName\":\""
-                 << shotName << "\"}}";
-          resultText << "\n[image: " << shotName << "]";
-        }
-      }
-
-      BString head("{\"functionResponse\":{");
-      if (id.Length() > 0)
-        head << "\"id\":\"" << MoeJsonHelper::Escape(id.String()) << "\",";
-      head << "\"name\":\"" << MoeJsonHelper::Escape(name.String())
-           << "\",\"response\":{\"" << (failed ? "error" : "result")
-           << "\":\"";
-      BString full(head), light(head);
-      full << MoeJsonHelper::Escape(resultText.String()) << "\"}";
-      if (images.Length() > 0)
-        full << ",\"parts\":[" << images << "]";
-      full << "}}";
-      BString lightText(resultText);
-      if (images.Length() > 0)
-        lightText << " (image not kept)";
-      light << MoeJsonHelper::Escape(lightText.String()) << "\"}}}";
-
-      if (results.parts.Length() > 0) {
-        results.parts << ",";
-        keptResults.parts << ",";
-      }
-      results.parts << full;
-      keptResults.parts << light;
-    }
-
-    if (results.parts.Length() > 0) {
-      current.push_back(results);
-      kept.push_back(keptResults);
-    }
-
-    // An answer, possibly together with point_at: done, no need to send
-    // the tool results back first
-    text.Trim();
-    if (text.Length() > 0) {
-      answer = text;
+    bigtime_t sent = system_time();
+    response = _Post(model.String(), body, &status, kRequestTimeout);
+    if (status == kTimedOut)
+      moe_log("gemini", "%s: no answer in %.1f s, next model",
+              model.String(), _Seconds(sent));
+    else
+      moe_log("gemini", "%s: HTTP %" B_PRId32 " in %.1f s%s",
+              model.String(), status, _Seconds(sent),
+              status == 429 ? " (daily quota used up)"
+              : status == 503 ? " (overloaded)" : "");
+    if (status == 200) {
+      fLastGood = model;
       break;
     }
-    if (results.parts.Length() == 0) {
-      _SendError(replyTo, B_TRANSLATE("Gemini gave no answer"));
-      return;
+    if (status == 429) {
+      fUsedUp.Add(model);                          // used up for today
+      _SaveUsedUp();
+    } else if (status == kTimedOut || status == 0 || status >= 500) {
+      _Pause(model);                               // overloaded or slow
+    } else {
+      break;                                       // a real error
     }
   }
-
-  if (answer.Length() == 0) {
-    _SendError(replyTo, B_TRANSLATE("Moe got lost looking at the screen. "
-                                    "Try asking again."));
+  if (status == kTimedOut)
+    status = 503;
+  if (status != 200) {
+    moe_log("gemini", "no model answered: %s",
+            _ApiError(response, status).String());
+    _SendError(replyTo, _ApiError(response, status).String());
     return;
   }
 
-  // «what the user said» answer
-  BString heard;
-  if (answer.StartsWith("\xc2\xab")) {
-    int32 close = answer.FindFirst("\xc2\xbb");
-    if (close > 0) {
-      answer.CopyInto(heard, 2, close - 2);
-      answer.Remove(0, close + 2);
-      answer.Trim();
-      heard.Trim();
-    }
+  BStringList candidates;
+  MoeJsonHelper::SplitObjects(_Member(response, "candidates"), candidates);
+  BString content = candidates.CountStrings() > 0
+    ? _Member(candidates.StringAt(0), "content") : BString();
+  BStringList parts;
+  MoeJsonHelper::SplitObjects(_Member(content, "parts"), parts);
+  BString json;
+  for (int32 i = 0; i < parts.CountStrings(); i++) {
+    if (_Member(parts.StringAt(i), "thought") != "true")
+      json << _MemberString(parts.StringAt(i), "text");
+  }
+  BString heard = _MemberString(json, "heard");
+  BString answer = _MemberString(json, "say");
+  heard.Trim();
+  answer.Trim();
+  if (answer.Length() == 0) {
+    BString reason = candidates.CountStrings() > 0
+      ? _MemberString(candidates.StringAt(0), "finishReason")
+      : _MemberString(_Member(response, "promptFeedback"), "blockReason");
+    BString text(B_TRANSLATE("Gemini gave no answer"));
+    if (reason.Length() > 0)
+      text << " (" << reason << ")";
+    _SendError(replyTo, text.String());
+    return;
   }
 
+  // Where to point: 0..1000 in the screenshot -> its pixels
+  double x, y, width, height;
+  if (_Member(json, "point") == "true"
+      && _MemberNumber(json, "x", &x) && _MemberNumber(json, "y", &y)
+      && _MemberNumber(shotInfo, "width", &width)
+      && _MemberNumber(shotInfo, "height", &height)) {
+    BString args;
+    args.SetToFormat("{\"x\":%.0f,\"y\":%.0f}", x / 1000 * width,
+                     y / 1000 * height);
+    bool failed;
+    moe_log("gemini", "points at %.0f,%.0f of 1000", x, y);
+    fGuide->Call(MoeGuideTools::kPointAtName, args, &failed);
+  }
+
+  moe_log("gemini", "answer after %.1f s (screenshot %.1f s, %s)",
+          _Seconds(start), shotTime, model.String());
+  moe_log("gemini", "heard: %s", heard.String());
+  moe_log("gemini", "says: %s", answer.String());
+
+  // The history keeps only the words: no audio, no images
+  std::vector<Turn> kept(2);
+  kept[0].model = false;
   BString keptQuestion(context);
-  keptQuestion << "\n[Voice question; audio and screenshot not kept] "
+  keptQuestion << "\n[Voice question] "
                << (heard.Length() > 0 ? heard.String() : "(not transcribed)");
   kept[0].parts << "{\"text\":\""
                 << MoeJsonHelper::Escape(keptQuestion.String()) << "\"}";
+  kept[1].model = true;
+  kept[1].parts << "{\"text\":\"" << MoeJsonHelper::Escape(json.String())
+                << "\"}";
   fHistory.push_back(kept);
   while (fHistory.size() > kMaxQuestions)
     fHistory.erase(fHistory.begin());
@@ -680,7 +704,9 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   reply.AddString("heard", heard);
   replyTo.SendMessage(&reply);
 
+  bigtime_t ttsStart = system_time();
   _Speak(answer, replyTo);
+  moe_log("gemini", "voice ready after %.1f s more", _Seconds(ttsStart));
 }
 
 
@@ -693,8 +719,9 @@ MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
     return;
   }
 
-  BString prompt("Say in a cheerful, warm, friendly voice:\n");
-  prompt << text;
+  // Only the words to say: a style instruction in front of them is
+  // sometimes read aloud too
+  BString prompt(text);
   BString body("{\"contents\":[{\"role\":\"user\",\"parts\":[{\"text\":\"");
   body << MoeJsonHelper::Escape(prompt.String())
        << "\"}]}],\"generationConfig\":{\"responseModalities\":[\"AUDIO\"],"
@@ -702,16 +729,27 @@ MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
           "{\"voiceName\":\"" << MoeJsonHelper::Escape(fVoice.String())
        << "\"}}}}}";
 
+  // The voice models in order, each with its own daily quota
   int32 status = 0;
   BString response;
-  for (int32 attempt = 0; attempt < 2; attempt++) {
+  for (int32 i = 0; kTtsModels[i] != NULL; i++) {
+    BString model(kTtsModels[i]);
+    if (fUsedUp.HasString(model) || _IsPaused(model))
+      continue;
     bigtime_t start = system_time();
-    response = _Post(kTtsModel, body, &status);
-    fprintf(stderr, "Gemini TTS: HTTP %" B_PRId32 " in %.1f s\n", status,
-            (system_time() - start) / 1000000.0);
-    if (status != 500 && status != 503)
+    response = _Post(model.String(), body, &status, 15000000);
+    moe_log("tts", "%s: HTTP %" B_PRId32 " in %.1f s", model.String(),
+            status, (system_time() - start) / 1000000.0);
+    if (status == 200)
       break;
-    snooze(1500000);
+    if (status == 429) {
+      fUsedUp.Add(model);
+      _SaveUsedUp();
+    } else if (status == kTimedOut || status == 0 || status >= 500) {
+      _Pause(model);
+    } else {
+      break;
+    }
   }
 
   // The audio is a long base64 string: find it and decode it where it
@@ -745,8 +783,7 @@ MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
       audio.AddData("wav", B_RAW_TYPE, data.Buffer(), data.BufferLength());
     }
   } else {
-    fprintf(stderr, "Gemini TTS failed: %s\n",
-            _ApiError(response, status).String());
+    moe_log("tts", "failed: %s", _ApiError(response, status).String());
   }
   replyTo.SendMessage(&audio);
 }

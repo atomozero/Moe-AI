@@ -32,6 +32,7 @@
 #include <OS.h>
 #include <Catalog.h>
 #include "MoeDefs.h"
+#include "MoeDebugLog.h"
 #include "MoeActiveWindowWatcher.h"
 #include "MoeJsonHelper.h"
 #include "MoeClaudeClient.h"
@@ -166,7 +167,7 @@ MoeClaudeClient::_LoadSettings(void)
   // Validate Pippo URL: must start with http:// or https://
   if (fPippoUrl.FindFirst("http://") != 0
       && fPippoUrl.FindFirst("https://") != 0) {
-    fprintf(stderr, "Invalid Pippo MCP URL: %s, using default\n",
+    moe_log("chat", "invalid Pippo MCP URL: %s, using default",
             fPippoUrl.String());
     fPippoUrl = kDefaultPippoUrl;
   }
@@ -244,6 +245,7 @@ MoeClaudeClient::MessageReceived(BMessage* msg)
       if (msg->FindString("text", &userText) != B_OK
           || msg->FindMessenger("reply_to", &replyTo) != B_OK)
         break;
+      moe_log("chat", "user: %s", userText);
 
       // Check API key
       if (!HasApiKey()) {
@@ -377,6 +379,9 @@ MoeClaudeClient::_BuildRequestBody(const char* /*userText*/)
 BString
 MoeClaudeClient::_CallClaudeApi(const BString& requestBody)
 {
+  bigtime_t start = system_time();
+  moe_log("chat", "request to Claude (%" B_PRId32 " bytes)",
+          requestBody.Length());
   try {
     BUrl url(kClaudeApiUrl, false);
     BHttpRequest request(url);
@@ -410,18 +415,20 @@ MoeClaudeClient::_CallClaudeApi(const BString& requestBody)
 
     // Check HTTP status
     const BHttpStatus& status = result.Status();
+    moe_log("chat", "Claude: HTTP %d in %.1f s", (int)status.code,
+            (system_time() - start) / 1000000.0);
     if (status.code != 200) {
       BString error;
       error << "HTTP " << status.code;
       BString apiError = MoeJsonHelper::FindString(response, "message");
       if (apiError.Length() > 0)
         error << ": " << apiError;
-      fprintf(stderr, "Claude API error: %s\n", error.String());
+      moe_log("chat", "Claude API error: %s", error.String());
     }
 
     return response;
   } catch (...) {
-    fprintf(stderr, "Exception in Claude API call\n");
+    moe_log("chat", "Claude request failed (network)");
     return BString();
   }
 }
@@ -545,6 +552,7 @@ MoeClaudeClient::_ProcessResponse(const BString& response, BMessenger replyTo)
   }
 
   BString stopReason = MoeJsonHelper::FindStopReason(response);
+  moe_log("chat", "Claude answered: stop reason %s", stopReason.String());
 
   if (stopReason == "tool_use") {
     // Add the full assistant response to history (with tool_use blocks)

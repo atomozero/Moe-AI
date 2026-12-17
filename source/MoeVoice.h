@@ -53,6 +53,7 @@ private:
   BMessageRunner*   fHideTimer;
   int32             fHideSerial;
   BString           fAnswer;
+  bigtime_t         fListenStart;
 };
 
 

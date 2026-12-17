@@ -35,6 +35,7 @@
 #include <Autolock.h>
 #include <Looper.h>
 #include "MoeDefs.h"
+#include "MoeDebugLog.h"
 #include "MoeProperty.h"
 #include "MoeActiveWindowWatcher.h"
 
@@ -412,6 +413,8 @@ MoeActiveWindowWatcher::TaskLoop(void)
       mCurrentApp = sAppInfo.signature;
       mCurrentAppName = sAppInfo.ref.name;
       mCurrentWin = active_win->name;
+      moe_log("window", "active: %s \"%s\"", sAppInfo.ref.name,
+              active_win->name);
       this->NotifyWatcher();
       sLocker.Unlock();
 

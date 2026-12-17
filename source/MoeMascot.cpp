@@ -69,7 +69,6 @@ MoeMascot::MoeMascot(const entry_ref &ref, MoeSurface *surface)
   , mIsReadyToDrag(false)
   , mIsDragging(false)
   , mClickPending(false)
-  , mClickSerial(0)
   , mSeatOnBottom(false)
   , mSlideTimer(NULL)
   , mTrigger(NULL)
@@ -729,8 +728,9 @@ MoeMascot::MouseDown(MoeWindowSlice *slice,
   int32 clicks = 0;
   slice->Looper()->CurrentMessage()->FindInt32("clicks", &clicks);
   if (clicks >= 2) {
+    // The first click started listening: it was a double click after all
     mClickPending = false;
-    mClickSerial++;     // not a single click after all
+    be_app->PostMessage(MOE_VOICE_CANCEL);
     BRect frame = this->Frame();
     BMessage openMsg(MOE_CHAT_BUBBLE_OPEN);
     openMsg.AddRect("mascot_frame", frame);
@@ -784,13 +784,11 @@ MoeMascot::MouseUp(MoeWindowSlice *slice,
     {
       if (mClickPending)
 	{
-	  // Wait for a second click before taking it as a single click
-	  bigtime_t interval = 500000;
-	  get_click_speed(&interval);
-	  BMessage click(MOE_VOICE_CLICK);
-	  click.AddInt32("serial", ++mClickSerial);
-	  BMessageRunner::StartSending(BMessenger(this), &click,
-				       interval, 1);
+	  // At once: waiting to rule out a double click would make every
+	  // question start half a second late
+	  BMessage toggle(MOE_VOICE_TOGGLE);
+	  toggle.AddRect("mascot_frame", this->Frame());
+	  be_app->PostMessage(&toggle);
 	}
       mClickPending = false;
       return;
@@ -1017,19 +1015,6 @@ MoeMascot::MessageReceived(BMessage *msg)
     case MOE_WINK:
       this->Wink();
       break;
-
-    case MOE_VOICE_CLICK:
-      {
-	int32 serial;
-	if (msg->FindInt32("serial", &serial) == B_OK
-	    && serial == mClickSerial)
-	  {
-	    BMessage toggle(MOE_VOICE_TOGGLE);
-	    toggle.AddRect("mascot_frame", this->Frame());
-	    be_app->PostMessage(&toggle);
-	  }
-	break;
-      }
 
     case MOE_WINK_DONE:
       this->WinkDone();

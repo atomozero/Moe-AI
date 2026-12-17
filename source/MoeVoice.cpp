@@ -18,6 +18,8 @@
 #include <View.h>
 #include <Window.h>
 #include "MoeDefs.h"
+#include "MoeBubbleWindow.h"
+#include "MoeDebugLog.h"
 #include "MoeAudio.h"
 #include "MoeGeminiClient.h"
 #include "MoeVoice.h"
@@ -228,9 +230,34 @@ MoeVoiceController::~MoeVoiceController(void)
 }
 
 
+// Whether the chat is on screen: then the voice talks there, not in a
+// balloon of its own
+static bool
+_ChatIsOpen(void)
+{
+  MoeBubbleWindow* chat = MoeBubbleWindow::WindowIfExists();
+  if (chat == NULL || chat->LockWithTimeout(200000) != B_OK)
+    return false;
+  bool open = !chat->IsHidden();
+  chat->Unlock();
+  return open;
+}
+
+
 void
 MoeVoiceController::_Say(const char* text, bool status)
 {
+  if (_ChatIsOpen()) {
+    if (fBalloon != NULL)
+      fBalloon->HideBalloon();
+    // The answer itself comes in the transcript
+    if (status) {
+      BMessage line(MOE_VOICE_STATUS);
+      line.AddString("text", text);
+      MoeBubbleWindow::WindowIfExists()->PostMessage(&line);
+    }
+    return;
+  }
   if (fBalloon == NULL) {
     fBalloon = new MoeVoiceBalloon();
     fBalloon->Hide();
@@ -267,6 +294,7 @@ MoeVoiceController::_Toggle(void)
     case IDLE:
     {
       if (!MoeGeminiClient::HasApiKey()) {
+        moe_log("voice", "no Gemini API key");
         _Say(B_TRANSLATE("To talk to me, save a Gemini API key in "
                          "~/config/settings/Moe-AI/gemini_api_key"), true);
         _HideLater(8000000);
@@ -276,6 +304,7 @@ MoeVoiceController::_Toggle(void)
         fRecorder = new MoeVoiceRecorder(BMessenger(this));
       status_t status = fRecorder->Start();
       if (status != B_OK) {
+        moe_log("voice", "microphone: %s", strerror(status));
         BString text(B_TRANSLATE("I can't use the microphone"));
         text << " (" << strerror(status) << ")";
         _Say(text.String(), true);
@@ -283,6 +312,8 @@ MoeVoiceController::_Toggle(void)
         return;
       }
       fState = LISTENING;
+      fListenStart = system_time();
+      moe_log("voice", "listening");
       _Say(B_TRANSLATE("I'm listening..."), true);
       break;
     }
@@ -296,6 +327,7 @@ MoeVoiceController::_Toggle(void)
       break;
 
     case SPEAKING:
+      moe_log("voice", "stopped by a click");
       _Done();
       if (fBalloon != NULL)
         fBalloon->HideBalloon();
@@ -312,6 +344,10 @@ MoeVoiceController::_Heard(void)
 
   BMallocIO pcm;
   bool speech = fRecorder->Finish(pcm);
+  moe_log("voice", "listened %.1f s, %.1f s of audio, %s",
+          (system_time() - fListenStart) / 1000000.0,
+          pcm.BufferLength() / (2.0 * MoeVoiceRecorder::kRate),
+          speech ? "speech" : "nothing heard");
   if (!speech) {
     fState = IDLE;
     _Say(B_TRANSLATE("I didn't hear anything."), true);
@@ -335,6 +371,7 @@ MoeVoiceController::MessageReceived(BMessage* msg)
   switch (msg->what) {
     case MOE_VOICE_TOGGLE:
     {
+      moe_log("voice", "click");
       BRect frame;
       if (msg->FindRect("mascot_frame", &frame) == B_OK)
         fMascot = frame;
@@ -344,6 +381,19 @@ MoeVoiceController::MessageReceived(BMessage* msg)
 
     case MOE_VOICE_HEARD:
       _Heard();
+      break;
+
+    case MOE_VOICE_CANCEL:
+      // A double click (the chat opens): forget what was recorded
+      if (fState == LISTENING) {
+        BMallocIO discarded;
+        fRecorder->Finish(discarded);
+        fState = IDLE;
+        moe_log("voice", "listening cancelled (double click)");
+      }
+      // The chat opens: the voice goes on there
+      if (fBalloon != NULL)
+        fBalloon->HideBalloon();
       break;
 
     case MOE_VOICE_PROGRESS:
@@ -365,6 +415,12 @@ MoeVoiceController::MessageReceived(BMessage* msg)
         break;
       fState = SPEAKING;
       fAnswer = text;
+      {
+        // Written down in the chat too
+        BMessage transcript(*msg);
+        transcript.what = MOE_VOICE_TRANSCRIPT;
+        be_app->PostMessage(&transcript);   // the chat is made there
+      }
       _Say(text, false);
       break;
     }
@@ -381,7 +437,9 @@ MoeVoiceController::MessageReceived(BMessage* msg)
           fPlayer = new MoeVoicePlayer(BMessenger(this));
         status = fPlayer->Play(wav, size);
         if (status != B_OK)
-          fprintf(stderr, "Moe voice: cannot play: %s\n", strerror(status));
+          moe_log("voice", "cannot play: %s", strerror(status));
+        else
+          moe_log("voice", "speaking (%ld bytes of audio)", (long)size);
       }
       if (status != B_OK) {
         // No voice: leave the text up long enough to be read
@@ -394,6 +452,7 @@ MoeVoiceController::MessageReceived(BMessage* msg)
 
     case MOE_VOICE_PLAYED:
       if (fState == SPEAKING) {
+        moe_log("voice", "done speaking");
         _Done();
         _HideLater(4000000);
       }
@@ -404,6 +463,7 @@ MoeVoiceController::MessageReceived(BMessage* msg)
       const char* error;
       if (fState != THINKING || msg->FindString("error", &error) != B_OK)
         break;
+      moe_log("voice", "error: %s", error);
       fState = IDLE;
       _Say(error, true);
       _HideLater(7000000);
