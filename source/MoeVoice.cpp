@@ -347,6 +347,8 @@ MoeVoiceController::_Toggle(bool wake)
       fHeardShown = false;
       moe_log("voice", "listening");
       _Say(B_TRANSLATE("I'm listening..."), true);
+      // A local model can load while the user speaks
+      MoeGeminiClient::Client()->PostMessage(MOE_LOCAL_WARM);
       break;
     }
 
@@ -462,6 +464,12 @@ MoeVoiceController::MessageReceived(BMessage* msg)
 
     case MOE_VOICE_PROGRESS:
     {
+      // A step of a longer task, while Moe works on it
+      const char* step;
+      if (fState == THINKING && msg->FindString("step", &step) == B_OK) {
+        _Say(step, true);
+        break;
+      }
       const char* heard;
       if (fState == THINKING && msg->FindString("heard", &heard) == B_OK) {
         // Transcribed before the answer (local server): show it now

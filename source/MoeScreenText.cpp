@@ -496,6 +496,17 @@ MoeScreenText::Activate(const Item& item)
 }
 
 
+BString
+MoeScreenText::DangerousControl(void)
+{
+  for (size_t i = 0; i < sItems.size(); i++) {
+    if (sItems[i].id.StartsWith("c") && IsDangerous(sItems[i].label))
+      return sItems[i].label;
+  }
+  return BString();
+}
+
+
 bool
 MoeScreenText::IsDangerous(const BString& label)
 {

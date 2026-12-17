@@ -37,6 +37,9 @@ status_t RunMenu(const Item& item);
 // Commands that delete, close, quit or overwrite: not done without a
 // spoken yes
 bool     IsDangerous(const BString& label);
+// The label of a control of the front window that deletes, closes or
+// overwrites, from the last Describe(): Enter may press it
+BString  DangerousControl(void);
 // Brings a window of the list to the front
 status_t Activate(const Item& item);
 

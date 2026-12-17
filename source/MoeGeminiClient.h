@@ -79,10 +79,24 @@ private:
   void    _ActionNote(BString& context);
   void    _TakeAction(const BString& json, const BString& heard,
                       const BString& shotInfo, BString& answer);
-  void    _RunAction(void);
+  bool    _RunAction(void);
+  // The answer to a local question: the model, and the next steps of a
+  // task; false when an error was sent
+  bool    _LocalAnswer(const BString& heard, const BString& llmUrl,
+                       BString llmModel, BMessenger replyTo,
+                       BString& answer);
+  // The steps of a task after the first, while the model has more
+  void    _Steps(BMessenger replyTo, BString& answer);
+  // What the user is using, the language, a question pending
+  BString _LocalContext(void);
+  // A yes or no to "Shall I...?": true if heard was one, with the answer
+  bool    _AnswerConfirm(const BString& heard, BString& answer);
+  // Loads the local model while the user speaks
+  void    _Warm(void);
+  static status_t _WarmThread(void* data);
   void    _PostLocal(const BString& url, const void* body, size_t size,
                      const char* contentType, int32* status,
-                     BMallocIO& out);
+                     BMallocIO& out, bigtime_t wait = 0);
   BString _Post(const char* model, const BString& body, int32* status,
                 bigtime_t timeout);
   BString _Contents(const std::vector<Turn>& current);
@@ -117,11 +131,24 @@ private:
   struct Action {
     BString action, target;
     BString label;     // what the target id was then
+    bool    confirmed; // the user said yes to it
     bool    hasPoint;
     double  x, y, width, height;
   };
   Action            fPending;
   Action            fToRun;
+  // An action that cannot be undone, waiting for the user's yes
+  Action            fConfirm;
+  BString           fTyped;      // the text last typed, for the Terminal
+  // A task of several steps: what was asked, the system prompt and the
+  // history of its requests, what is done so far
+  BString           fStepTask;
+  BString           fStepPrefix;
+  BString           fStepDone;
+  BString           fStepModel;
+  BString           fStepUrl;
+  int32             fStepCount;
+  BString _ConfirmQuestion(const Action& action);
   // Questions so far, each a list of turns
   std::vector<std::vector<Turn> > fHistory;
 };

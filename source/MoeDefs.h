@@ -115,6 +115,7 @@ enum
   // "model", "stt_url", "tts_url", "reply_to"); the reply has
   // "text" and "ok"
   MOE_LOCAL_TEST                  = 'Mltt',
+  MOE_LOCAL_WARM                  = 'Mlwm',
   // Wake word: a burst of speech from the listener ("pcm"); settings
   // changed; recording started or stopped ("start", "reply_to"); one
   // recording's "features" for the record window; recordings saved

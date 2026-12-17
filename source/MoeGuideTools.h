@@ -56,7 +56,7 @@ public:
   // it; the action is not done if it now names something else
   bool    Act(const BString& action, const BString& target, bool hasPoint,
               double x, double y, double width, double height,
-              const BString& label = BString());
+              const BString& label = BString(), bool confirmed = false);
   // Shows where an item of the screen in words is (MoeScreenText), by
   // its id; false if it has no place, like a menu command
   bool    PointAtItem(const BString& id);

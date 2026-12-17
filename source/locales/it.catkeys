@@ -1,4 +1,4 @@
-1	Italian	application/x-vnd.atomozero.Moe-AI	1282010096
+1	Italian	application/x-vnd.atomozero.Moe-AI	2876457065
 {0, plural,one{# second}other{# seconds}}	MascotMenu		{0, plural,one{# secondo}other{# secondi}}
 About	MascotMenu		Informazioni
 bottom	MascotMenu		fondo
@@ -155,4 +155,14 @@ A model that sees images, for the questions that need the screenshot, e.g. qwen2
 Fast model:	SettingsWindow		Modello veloce:
 For the questions answered from the screen described in words, without a screenshot. Empty: the vision model, which then need not be loaded again	SettingsWindow		Per le domande a cui si risponde con lo schermo descritto a parole, senza screenshot. Vuoto: il modello con la vista, che così non va ricaricato
 Chosen when the fields are empty: %s	GeminiClient		Scelto se i campi sono vuoti: %s
-I can't do "%s" for you yet: commands that delete, close or overwrite will first need your spoken yes.	GeminiClient		Non posso ancora fare "%s" al posto tuo: i comandi che cancellano, chiudono o sovrascrivono avranno prima bisogno del tuo sì a voce.
+Shall I choose "%s"? Say yes or no.	GeminiClient		Vuoi che scelga "%s"? Dimmi sì o no.
+Shall I close the window "%s"? Say yes or no.	GeminiClient		Vuoi che chiuda la finestra "%s"? Dimmi sì o no.
+Shall I press %s? Say yes or no.	GeminiClient		Vuoi che prema %s? Dimmi sì o no.
+Shall I run the command in the Terminal? Say yes or no.	GeminiClient		Vuoi che esegua il comando nel Terminale? Dimmi sì o no.
+All right, I'll leave it.	GeminiClient		Va bene, lascio stare.
+All right, I'm doing it.	GeminiClient		Va bene, lo faccio.
+I stopped here: the task has too many steps.	GeminiClient		Mi fermo qui: il compito ha troppi passaggi.
+I stopped: the model did not answer.	GeminiClient		Mi sono fermata: il modello non ha risposto.
+Done.	GeminiClient		Fatto.
+Shall I run "%s" in the Terminal? Say yes or no.	GeminiClient		Vuoi che esegua "%s" nel Terminale? Dimmi sì o no.
+Shall I press %s? In this window there is "%s". Say yes or no.	GeminiClient		Vuoi che prema %s? In questa finestra c'è "%s". Dimmi sì o no.

@@ -621,7 +621,7 @@ MoeGuideTools::_Click(BPoint point, const char* button, int count)
 bool
 MoeGuideTools::Act(const BString& action, const BString& target,
                    bool hasPoint, double x, double y, double width,
-                   double height, const BString& label)
+                   double height, const BString& label, bool confirmed)
 {
   moe_log("action", "%s %s", action.String(), target.String());
   // 0..1000 of the screenshot -> its pixels -> the screen
@@ -645,7 +645,7 @@ MoeGuideTools::Act(const BString& action, const BString& target,
     return false;
   }
   if (found && MoeScreenText::IsDangerous(item.label)
-      && action != "switch_to") {
+      && action != "switch_to" && !confirmed) {
     moe_log("action", "%s \"%s\" not done: it needs a spoken yes",
             item.id.String(), item.label.String());
     return false;
