@@ -54,6 +54,7 @@ private:
   int32             fHideSerial;
   BString           fAnswer;
   bigtime_t         fListenStart;
+  bool              fHeardShown;   // the question is in the chat already
 };
 
 

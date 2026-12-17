@@ -97,6 +97,21 @@ private:
   BCheckBox*    fTtsEnabledCheck;
   BMenuField*   fVoiceField;
   BMenuField*   fSpeedField;
+
+  // Voice assistant tab
+  BMenuField*   fAssistantField;     // Gemini or a local server
+  BTextControl* fGeminiKeyControl;
+  BTextControl* fGeminiModelsControl;
+  BMenuField*   fGeminiVoiceField;
+  BTextControl* fLocalLlmUrlControl;
+  BTextControl* fLocalLlmModelControl;
+  BTextControl* fLocalSttUrlControl;
+  BTextControl* fLocalTtsUrlControl;
+  BTextControl* fLocalTtsVoiceControl;
+  BTextControl* fWaitControl;
+
+  void _SaveAssistantSettings(void);
+  void _UpdateAssistantFields(void);
 };
 
 

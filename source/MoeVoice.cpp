@@ -215,7 +215,9 @@ MoeVoiceController::MoeVoiceController(void)
     fPlayer(NULL),
     fBalloon(NULL),
     fHideTimer(NULL),
-    fHideSerial(0)
+    fHideSerial(0),
+    fListenStart(0),
+    fHeardShown(false)
 {
 }
 
@@ -295,8 +297,8 @@ MoeVoiceController::_Toggle(void)
     {
       if (!MoeGeminiClient::HasApiKey()) {
         moe_log("voice", "no Gemini API key");
-        _Say(B_TRANSLATE("To talk to me, save a Gemini API key in "
-                         "~/config/settings/Moe-AI/gemini_api_key"), true);
+        _Say(B_TRANSLATE("To talk to me, enter a Gemini API key in "
+                         "Settings, Assistant"), true);
         _HideLater(8000000);
         return;
       }
@@ -313,6 +315,7 @@ MoeVoiceController::_Toggle(void)
       }
       fState = LISTENING;
       fListenStart = system_time();
+      fHeardShown = false;
       moe_log("voice", "listening");
       _Say(B_TRANSLATE("I'm listening..."), true);
       break;
@@ -398,6 +401,15 @@ MoeVoiceController::MessageReceived(BMessage* msg)
 
     case MOE_VOICE_PROGRESS:
     {
+      const char* heard;
+      if (fState == THINKING && msg->FindString("heard", &heard) == B_OK) {
+        // Transcribed before the answer (local server): show it now
+        BMessage transcript(MOE_VOICE_TRANSCRIPT);
+        transcript.AddString("heard", heard);
+        be_app->PostMessage(&transcript);
+        fHeardShown = true;
+        break;
+      }
       const char* tool;
       if (fState != THINKING || msg->FindString("tool", &tool) != B_OK)
         break;
@@ -419,6 +431,8 @@ MoeVoiceController::MessageReceived(BMessage* msg)
         // Written down in the chat too
         BMessage transcript(*msg);
         transcript.what = MOE_VOICE_TRANSCRIPT;
+        if (fHeardShown)
+          transcript.RemoveName("heard");
         be_app->PostMessage(&transcript);   // the chat is made there
       }
       _Say(text, false);

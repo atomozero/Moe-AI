@@ -12,6 +12,12 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cerrno>
+#include <fcntl.h>
+#include <netdb.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <utility>
 #include <ctime>
 #include <memory>
@@ -57,7 +63,8 @@ static const bigtime_t kSlowModelPause = 10 * 60 * 1000000LL;
 static const char* kDefaultVoice = "Kore";
 static const size_t kMaxQuestions = 6;
 // A model that has not answered by then is left for the next one
-static const bigtime_t kRequestTimeout = 12000000;
+// (voice_wait, in seconds, in the settings)
+static const int32 kDefaultWaitSeconds = 12;
 static const int32 kTimedOut = -1;
 
 static const char* kVoicePrompt =
@@ -263,7 +270,10 @@ MoeGeminiClient::Client(void)
 bool
 MoeGeminiClient::HasApiKey(void)
 {
-  return _ReadSetting("gemini_api_key").Length() > 0;
+  // A local server needs no key: it reports its own problems
+  if (_ReadSetting("voice_backend").Trim() == "local")
+    return true;
+  return _ReadSetting("gemini_api_key").Trim().Length() > 0;
 }
 
 
@@ -271,7 +281,8 @@ MoeGeminiClient::MoeGeminiClient(void)
   : BLooper("MoeGeminiClient"),
     fHttpSession(new BHttpSession()),
     fGuide(new MoeGuideTools()),
-    fModelIndex(0)
+    fModelIndex(0),
+    fWait(kDefaultWaitSeconds * 1000000LL)
 {
 }
 
@@ -288,6 +299,11 @@ MoeGeminiClient::_LoadSettings(void)
 {
   fApiKey = _ReadSetting("gemini_api_key");
   fApiKey.RemoveSet(" \t\r\n");
+  fBackend = _ReadSetting("voice_backend").Trim();
+  int wait = atoi(_ReadSetting("voice_wait").String());
+  if (wait < 3 || wait > 300)
+    wait = kDefaultWaitSeconds;
+  fWait = wait * 1000000LL;
 
   // gemini_model: models to use, one per line, before the defaults
   BStringList models, lines;
@@ -342,6 +358,7 @@ MoeGeminiClient::MessageReceived(BMessage* msg)
 
     case MOE_CHAT_CLEAR:
       fHistory.clear();
+      fLocalHistory.clear();
       break;
 
     default:
@@ -498,9 +515,13 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
 {
   bigtime_t start = system_time();
   _LoadSettings();
+  if (fBackend == "local") {
+    _AskLocal(pcm, size, replyTo);
+    return;
+  }
   if (fApiKey.Length() == 0) {
-    _SendError(replyTo, B_TRANSLATE("No Gemini API key: save it in "
-      "~/config/settings/Moe-AI/gemini_api_key"));
+    _SendError(replyTo, B_TRANSLATE("No Gemini API key: enter it in "
+      "Settings, Assistant"));
     return;
   }
 
@@ -608,7 +629,7 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
     if (fUsedUp.HasString(model) || _IsPaused(model))
       continue;
     bigtime_t sent = system_time();
-    response = _Post(model.String(), body, &status, kRequestTimeout);
+    response = _Post(model.String(), body, &status, fWait);
     if (status == kTimedOut)
       moe_log("gemini", "%s: no answer in %.1f s, next model",
               model.String(), _Seconds(sent));
@@ -784,6 +805,477 @@ MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
     }
   } else {
     moe_log("tts", "failed: %s", _ApiError(response, status).String());
+  }
+  replyTo.SendMessage(&audio);
+}
+
+
+// #pragma mark - Local server
+
+
+// For a server on the local network (llama.cpp, Ollama, LocalAI...):
+// the question is transcribed first, so it can be shown at once
+static const char* kLocalPrompt =
+  "You are Moe, a cute and friendly desktop mascot living on Haiku OS "
+  "(RenkuOS), and a guide for its user. The user asks by voice; the "
+  "question comes transcribed, with a screenshot of the screen as it is "
+  "now. Reply with JSON only: \"say\" is your answer, read aloud: in the "
+  "user's language, one or two short sentences, no markdown, lists or "
+  "emoji. \"point\" is true only when the user asked where something is "
+  "or what to click, and it is visible in the screenshot; then \"x\" and "
+  "\"y\" say where, from 0 to 1000 (0,0 is the top left corner, 1000,1000 "
+  "the bottom right). For a greeting, small talk or a general question, "
+  "\"point\" is false. You cannot click, type or change anything: guide "
+  "the user one step at a time.";
+
+static const char* kLocalSchema =
+  "{\"type\":\"object\",\"properties\":{"
+  "\"say\":{\"type\":\"string\"},"
+  "\"point\":{\"type\":\"boolean\"},"
+  "\"x\":{\"type\":\"number\"},"
+  "\"y\":{\"type\":\"number\"}},"
+  "\"required\":[\"say\",\"point\"]}";
+
+static const char* kBoundary = "----MoeVoiceFormBoundary7d3f2a";
+
+
+static BString
+_LocalError(const char* what, const BString& response, int32 status,
+            const BString& url)
+{
+  BString error;
+  if (status == 0) {
+    error.SetToFormat(B_TRANSLATE("Can't reach the local server (%s)"),
+                      url.String());
+    return error;
+  }
+  if (status == -1) {
+    error.SetToFormat(B_TRANSLATE("The local server did not answer in "
+                                  "time (%s)"), what);
+    return error;
+  }
+  BString message = _MemberString(_Member(response, "error"), "message");
+  if (message.Length() == 0)
+    message = _MemberString(response, "error");
+  error.SetToFormat("%s: HTTP %" B_PRId32, what, status);
+  if (message.Length() > 0) {
+    message.Truncate(160);
+    error << " - " << message;
+  }
+  return error;
+}
+
+
+// Waits until fd can be read (or written), not past the deadline
+static bool
+_WaitFor(int fd, bool write, bigtime_t deadline)
+{
+  bigtime_t left = deadline - system_time();
+  if (left <= 0)
+    return false;
+  struct pollfd pfd = { fd, (short)(write ? POLLOUT : POLLIN), 0 };
+  return poll(&pfd, 1, (int)(left / 1000) + 1) > 0;
+}
+
+
+// POST to the local server; the answer, text or audio, goes to out.
+// A small HTTP/1.1 client over a socket: the local server is plain
+// http on the home network, and the network kit cannot send a
+// multipart form (it refuses a content type with a boundary).
+void
+MoeGeminiClient::_PostLocal(const BString& url, const void* body,
+                            size_t size, const char* contentType,
+                            int32* status, BMallocIO& out)
+{
+  *status = 0;
+  out.SetSize(0);
+  out.Seek(0, SEEK_SET);
+
+  // http://host[:port]/path
+  if (!url.StartsWith("http://")) {
+    moe_log("local", "only http:// addresses are supported: %s",
+            url.String());
+    return;
+  }
+  BString rest(url.String() + 7);
+  int32 slash = rest.FindFirst('/');
+  BString hostPort, path("/");
+  if (slash >= 0) {
+    rest.CopyInto(hostPort, 0, slash);
+    rest.CopyInto(path, slash, rest.Length() - slash);
+  } else {
+    hostPort = rest;
+  }
+  BString host(hostPort), port("80");
+  int32 colon = hostPort.FindLast(':');
+  if (colon > 0) {
+    hostPort.CopyInto(host, 0, colon);
+    hostPort.CopyInto(port, colon + 1, hostPort.Length() - colon - 1);
+  }
+
+  bigtime_t deadline = system_time() + fWait;
+  struct addrinfo hints = {}, *address = NULL;
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  if (getaddrinfo(host.String(), port.String(), &hints, &address) != 0
+      || address == NULL) {
+    moe_log("local", "unknown host: %s", host.String());
+    return;
+  }
+  int fd = socket(address->ai_family, SOCK_STREAM, 0);
+  if (fd < 0) {
+    freeaddrinfo(address);
+    return;
+  }
+  fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+  int result = connect(fd, address->ai_addr, address->ai_addrlen);
+  freeaddrinfo(address);
+  if (result != 0 && errno != EINPROGRESS) {
+    moe_log("local", "cannot connect to %s: %s", hostPort.String(),
+            strerror(errno));
+    close(fd);
+    return;
+  }
+  if (result != 0) {
+    int error = 0;
+    socklen_t length = sizeof(error);
+    if (!_WaitFor(fd, true, deadline)
+        || getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &length) != 0
+        || error != 0) {
+      moe_log("local", "cannot connect to %s: %s", hostPort.String(),
+              error != 0 ? strerror(error) : "timed out");
+      close(fd);
+      if (error == 0)
+        *status = kTimedOut;
+      return;
+    }
+  }
+
+  BString head;
+  head << "POST " << path << " HTTP/1.1\r\n"
+       << "Host: " << hostPort << "\r\n"
+       << "Content-Type: " << contentType << "\r\n"
+       << "Content-Length: " << (int64)size << "\r\n"
+       << "Accept: application/json, audio/wav, */*\r\n"
+       << "Connection: close\r\n\r\n";
+  const char* parts[2] = { head.String(), (const char*)body };
+  size_t lengths[2] = { (size_t)head.Length(), size };
+  for (int k = 0; k < 2; k++) {
+    size_t sent = 0;
+    while (sent < lengths[k]) {
+      ssize_t n = send(fd, parts[k] + sent, lengths[k] - sent, 0);
+      if (n > 0) {
+        sent += n;
+      } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+        if (!_WaitFor(fd, true, deadline)) {
+          close(fd);
+          *status = kTimedOut;
+          return;
+        }
+      } else {
+        moe_log("local", "sending to %s failed", hostPort.String());
+        close(fd);
+        return;
+      }
+    }
+  }
+
+  // The whole answer, until the server closes the connection
+  BMallocIO raw;
+  char buffer[16384];
+  while (true) {
+    ssize_t n = recv(fd, buffer, sizeof(buffer), 0);
+    if (n > 0) {
+      raw.Write(buffer, n);
+    } else if (n == 0) {
+      break;
+    } else if (errno == EAGAIN || errno == EWOULDBLOCK) {
+      if (!_WaitFor(fd, false, deadline)) {
+        close(fd);
+        *status = kTimedOut;
+        return;
+      }
+    } else {
+      break;
+    }
+  }
+  close(fd);
+
+  const char* data = (const char*)raw.Buffer();
+  size_t total = raw.BufferLength();
+  const char* end = NULL;
+  for (size_t k = 0; k + 3 < total; k++) {
+    if (memcmp(data + k, "\r\n\r\n", 4) == 0) {
+      end = data + k;
+      break;
+    }
+  }
+  if (end == NULL || total < 12 || strncmp(data, "HTTP/", 5) != 0) {
+    moe_log("local", "%s: not an HTTP answer", hostPort.String());
+    return;
+  }
+  BString headers(data, end - data);
+  *status = atoi(headers.String() + headers.FindFirst(' ') + 1);
+  const char* payload = end + 4;
+  size_t payloadSize = total - (payload - data);
+  BString lower(headers);
+  lower.ToLower();
+  if (lower.FindFirst("transfer-encoding: chunked") >= 0) {
+    // chunk size in hex, CRLF, data, CRLF ... 0 CRLF
+    size_t k = 0;
+    while (k < payloadSize) {
+      size_t chunk = strtoul(payload + k, NULL, 16);
+      const char* lineEnd = (const char*)memchr(payload + k, '\n',
+                                                payloadSize - k);
+      if (chunk == 0 || lineEnd == NULL)
+        break;
+      k = lineEnd - payload + 1;
+      if (k + chunk > payloadSize)
+        chunk = payloadSize - k;
+      out.Write(payload + k, chunk);
+      k += chunk + 2;
+    }
+  } else {
+    out.Write(payload, payloadSize);
+  }
+}
+
+
+static BString
+_AsString(BMallocIO& data)
+{
+  return BString((const char*)data.Buffer(), data.BufferLength());
+}
+
+
+void
+MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
+                           BMessenger replyTo)
+{
+  bigtime_t start = system_time();
+  BString llmUrl = _ReadSetting("local_llm_url").Trim();
+  BString llmModel = _ReadSetting("local_llm_model").Trim();
+  BString sttUrl = _ReadSetting("local_stt_url").Trim();
+  BString ttsUrl = _ReadSetting("local_tts_url").Trim();
+  BString ttsVoice = _ReadSetting("local_tts_voice").Trim();
+  if (llmUrl.Length() == 0 || sttUrl.Length() == 0) {
+    _SendError(replyTo, B_TRANSLATE("Enter the model server and the "
+      "speech to text address in Settings, Assistant"));
+    return;
+  }
+  while (llmUrl.EndsWith("/"))
+    llmUrl.Truncate(llmUrl.Length() - 1);
+  if (!llmUrl.EndsWith("/chat/completions"))
+    llmUrl << "/chat/completions";
+
+  // 1. Speech to text (OpenAI /audio/transcriptions, whisper.cpp)
+  BString heard;
+  {
+    BMallocIO wav;
+    moe_make_wav((const int16*)pcm, size / 2, MoeVoiceRecorder::kRate, 1,
+                 wav);
+    BMallocIO form;
+    BString head;
+    head << "--" << kBoundary << "\r\n"
+         << "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
+         << "whisper-1\r\n"
+         << "--" << kBoundary << "\r\n"
+         << "Content-Disposition: form-data; name=\"response_format\""
+            "\r\n\r\njson\r\n"
+         << "--" << kBoundary << "\r\n"
+         << "Content-Disposition: form-data; name=\"file\"; "
+            "filename=\"question.wav\"\r\n"
+         << "Content-Type: audio/wav\r\n\r\n";
+    form.Write(head.String(), head.Length());
+    form.Write(wav.Buffer(), wav.BufferLength());
+    BString tail;
+    tail << "\r\n--" << kBoundary << "--\r\n";
+    form.Write(tail.String(), tail.Length());
+
+    BString contentType("multipart/form-data; boundary=");
+    contentType << kBoundary;
+    int32 status;
+    BMallocIO answer;
+    bigtime_t sent = system_time();
+    _PostLocal(sttUrl, form.Buffer(), form.BufferLength(),
+               contentType.String(), &status, answer);
+    BString response = _AsString(answer);
+    moe_log("local", "speech to text: HTTP %" B_PRId32 " in %.1f s",
+            status, _Seconds(sent));
+    if (status != 200) {
+      _SendError(replyTo, _LocalError(B_TRANSLATE("Speech to text"),
+                                      response, status, sttUrl).String());
+      return;
+    }
+    heard = MoeJsonHelper::FindString(response, "text");
+    if (heard.Length() == 0 && !response.StartsWith("{"))
+      heard = response;      // response_format ignored: plain text
+    heard.Trim();
+  }
+  moe_log("local", "heard: %s", heard.String());
+  if (heard.Length() == 0) {
+    _SendError(replyTo, B_TRANSLATE("I didn't hear anything."));
+    return;
+  }
+  // The question can be shown now, before the answer
+  {
+    BMessage progress(MOE_VOICE_PROGRESS);
+    progress.AddString("heard", heard);
+    replyTo.SendMessage(&progress);
+  }
+
+  // 2. The screen and what the user is looking at
+  BString context;
+  MoeActiveWindowWatcher* watcher = MoeActiveWindowWatcher::Watcher();
+  watcher->Lock();
+  if (watcher->IsActive()) {
+    context << "[The user is currently using: "
+            << watcher->CurrentAppName()
+            << " (window: " << watcher->CurrentWin() << ")]\n";
+  }
+  watcher->Unlock();
+
+  bool isError;
+  BString shot = fGuide->Call("screenshot", "{\"max_size\":1024}",
+                              &isError);
+  BString imageData, imageType, shotInfo;
+  if (!isError) {
+    BStringList blocks;
+    MoeJsonHelper::SplitObjects(MoeJsonHelper::FindArray(shot, "content"),
+                                blocks);
+    for (int32 i = 0; i < blocks.CountStrings(); i++) {
+      BString type = _MemberString(blocks.StringAt(i), "type");
+      if (type == "image") {
+        imageData = _MemberString(blocks.StringAt(i), "data");
+        imageType = _MemberString(blocks.StringAt(i), "mimeType");
+      } else if (type == "text") {
+        shotInfo = _MemberString(blocks.StringAt(i), "text");
+      }
+    }
+  }
+  shot = "";
+
+  // 3. The model: text and image, a JSON answer
+  BString messages("[{\"role\":\"system\",\"content\":\"");
+  messages << MoeJsonHelper::Escape(kLocalPrompt) << "\"}";
+  for (size_t i = 0; i < fLocalHistory.size(); i++) {
+    messages << ",{\"role\":\""
+             << (fLocalHistory[i].first ? "assistant" : "user")
+             << "\",\"content\":\""
+             << MoeJsonHelper::Escape(fLocalHistory[i].second.String())
+             << "\"}";
+  }
+  BString question(context);
+  question << "Question: " << heard;
+  messages << ",{\"role\":\"user\",\"content\":[{\"type\":\"text\","
+              "\"text\":\"" << MoeJsonHelper::Escape(question.String())
+           << "\"}";
+  if (imageData.Length() > 0)
+    messages << ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:"
+             << (imageType.Length() > 0 ? imageType.String() : "image/png")
+             << ";base64," << imageData << "\"}}";
+  messages << "]}]";
+  imageData = "";
+
+  BString response;
+  int32 status = 0;
+  for (int32 attempt = 0; attempt < 2; attempt++) {
+    BString body("{");
+    if (llmModel.Length() > 0)
+      body << "\"model\":\"" << MoeJsonHelper::Escape(llmModel.String())
+           << "\",";
+    body << "\"messages\":" << messages << ",\"max_tokens\":400,"
+            "\"temperature\":0.3,\"stream\":false";
+    // Not every server takes a schema: the second try goes without
+    if (attempt == 0)
+      body << ",\"response_format\":{\"type\":\"json_schema\","
+              "\"json_schema\":{\"name\":\"answer\",\"schema\":"
+           << kLocalSchema << "}}";
+    body << "}";
+    BMallocIO answer;
+    bigtime_t sent = system_time();
+    _PostLocal(llmUrl, body.String(), body.Length(), "application/json",
+               &status, answer);
+    response = _AsString(answer);
+    moe_log("local", "model%s: HTTP %" B_PRId32 " in %.1f s",
+            attempt == 0 ? "" : " (no schema)", status, _Seconds(sent));
+    if (status != 400 && status != 422 && status != 500)
+      break;
+  }
+  if (status != 200) {
+    _SendError(replyTo, _LocalError(B_TRANSLATE("Model"), response,
+                                    status, llmUrl).String());
+    return;
+  }
+
+  BStringList choices;
+  MoeJsonHelper::SplitObjects(_Member(response, "choices"), choices);
+  BString content = choices.CountStrings() > 0
+    ? _MemberString(_Member(choices.StringAt(0), "message"), "content")
+    : BString();
+  // The JSON, maybe inside ``` fences or after some words
+  BString json;
+  int32 open = content.FindFirst('{');
+  int32 close = content.FindLast('}');
+  if (open >= 0 && close > open)
+    content.CopyInto(json, open, close - open + 1);
+  BString answer = _MemberString(json, "say");
+  if (answer.Length() == 0)
+    answer = content;        // plain text: the answer as it is
+  answer.Trim();
+  if (answer.Length() == 0) {
+    _SendError(replyTo, B_TRANSLATE("The local model gave no answer"));
+    return;
+  }
+
+  double x, y, width, height;
+  if (_Member(json, "point") == "true"
+      && _MemberNumber(json, "x", &x) && _MemberNumber(json, "y", &y)
+      && _MemberNumber(shotInfo, "width", &width)
+      && _MemberNumber(shotInfo, "height", &height)) {
+    BString args;
+    args.SetToFormat("{\"x\":%.0f,\"y\":%.0f}", x / 1000 * width,
+                     y / 1000 * height);
+    bool failed;
+    moe_log("local", "points at %.0f,%.0f of 1000", x, y);
+    fGuide->Call(MoeGuideTools::kPointAtName, args, &failed);
+  }
+  moe_log("local", "answer after %.1f s: %s", _Seconds(start),
+          answer.String());
+
+  fLocalHistory.push_back(std::make_pair(false, question));
+  fLocalHistory.push_back(std::make_pair(true, answer));
+  while (fLocalHistory.size() > kMaxQuestions * 2)
+    fLocalHistory.erase(fLocalHistory.begin(), fLocalHistory.begin() + 2);
+
+  BMessage reply(MOE_VOICE_REPLY);
+  reply.AddString("text", answer);
+  reply.AddString("heard", heard);
+  replyTo.SendMessage(&reply);
+
+  // 4. Text to speech (OpenAI /audio/speech): a WAV
+  BMessage audio(MOE_VOICE_AUDIO);
+  if (ttsUrl.Length() > 0) {
+    BString body("{\"model\":\"tts-1\",\"input\":\"");
+    body << MoeJsonHelper::Escape(answer.String()) << "\",\"voice\":\""
+         << MoeJsonHelper::Escape(ttsVoice.Length() > 0
+                                  ? ttsVoice.String() : "alloy")
+         << "\",\"response_format\":\"wav\"}";
+    BMallocIO wav;
+    bigtime_t sent = system_time();
+    _PostLocal(ttsUrl, body.String(), body.Length(), "application/json",
+               &status, wav);
+    moe_log("local", "text to speech: HTTP %" B_PRId32 " in %.1f s, "
+            "%ld bytes", status, _Seconds(sent), (long)wav.BufferLength());
+    if (status == 200 && wav.BufferLength() > 44
+        && memcmp(wav.Buffer(), "RIFF", 4) == 0)
+      audio.AddData("wav", B_RAW_TYPE, wav.Buffer(), wav.BufferLength());
+    else if (status == 200)
+      moe_log("local", "text to speech: not a WAV, ask the server for "
+              "response_format wav");
+    else
+      moe_log("local", "text to speech failed: %s",
+              _LocalError("TTS", _AsString(wav), status, ttsUrl).String());
   }
   replyTo.SendMessage(&audio);
 }

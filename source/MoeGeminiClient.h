@@ -58,6 +58,11 @@ private:
 
   void    _Ask(const void* pcm, size_t size, BMessenger replyTo);
   void    _Speak(const BString& text, BMessenger replyTo);
+  // The same with a server on the local network
+  void    _AskLocal(const void* pcm, size_t size, BMessenger replyTo);
+  void    _PostLocal(const BString& url, const void* body, size_t size,
+                     const char* contentType, int32* status,
+                     BMallocIO& out);
   BString _Post(const char* model, const BString& body, int32* status,
                 bigtime_t timeout);
   BString _Contents(const std::vector<Turn>& current);
@@ -77,6 +82,10 @@ private:
   // Models that were overloaded or slow, and until when to skip them
   std::vector<std::pair<BString, bigtime_t> > fPaused;
   BString           fLastGood;     // the model that answered last
+  BString           fBackend;      // voice_backend: gemini or local
+  bigtime_t         fWait;         // per model, before the next one
+  // Local server: the conversation as text, user then assistant
+  std::vector<std::pair<bool, BString> > fLocalHistory;
   BString           fVoice;
   // Questions so far, each a list of turns
   std::vector<std::vector<Turn> > fHistory;

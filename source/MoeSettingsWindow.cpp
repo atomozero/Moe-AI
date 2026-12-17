@@ -32,7 +32,10 @@
 #include <ScrollView.h>
 #include <Size.h>
 #include <StringView.h>
+#include <StringList.h>
 #include <TabView.h>
+#include <GridView.h>
+#include <sys/stat.h>
 #include <TextControl.h>
 #include <TextView.h>
 #include <TranslationUtils.h>
@@ -61,6 +64,8 @@ enum {
   kMsgDrawSelect     = 'SdSl',
   kMsgDebugToggle    = 'SdTg',
   kMsgActivityToggle = 'SaTg',
+  kMsgSaveAssistant  = 'SsAs',
+  kMsgAssistantSelect = 'SaSl',
   kMsgMascotSelect   = 'SmcS',
   kMsgMascotActivate = 'SmcA',
   kMsgMascotAdd      = 'SmcD',
@@ -245,7 +250,7 @@ MoeSettingsWindow::MoeSettingsWindow(void)
   BView* aiTab = new BView(B_TRANSLATE("AI"), B_WILL_DRAW);
   aiTab->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
 
-  fApiKeyControl = new BTextControl(B_TRANSLATE("API Key:"), "",
+  fApiKeyControl = new BTextControl(B_TRANSLATE("Claude API key:"), "",
                                     NULL);
   fApiKeyControl->TextView()->HideTyping(true);
   fApiKeyControl->SetExplicitMinSize(BSize(350, B_SIZE_UNSET));
@@ -440,6 +445,120 @@ MoeSettingsWindow::MoeSettingsWindow(void)
   .End();
 
   tabView->AddTab(voiceTab);
+
+  // === Voice assistant tab ===
+  // Who answers a click on Moe: Gemini (audio and screenshot in one
+  // request) or a server on the local network (OpenAI-compatible:
+  // llama.cpp or Ollama, with speech-to-text and text-to-speech)
+  BView* assistantTab = new BView(B_TRANSLATE("Assistant"), B_WILL_DRAW);
+  assistantTab->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+
+  BPopUpMenu* assistantMenu = new BPopUpMenu("");
+  {
+    BMessage* gemini = new BMessage(kMsgAssistantSelect);
+    gemini->AddString("backend", "gemini");
+    assistantMenu->AddItem(new BMenuItem("Google Gemini", gemini));
+    BMessage* local = new BMessage(kMsgAssistantSelect);
+    local->AddString("backend", "local");
+    assistantMenu->AddItem(new BMenuItem(
+      B_TRANSLATE("Local server (llama.cpp, Ollama)"), local));
+  }
+  fAssistantField = new BMenuField(B_TRANSLATE("Assistant:"),
+                                   assistantMenu);
+
+  fGeminiKeyControl = new BTextControl(B_TRANSLATE("Gemini API key:"),
+                                       "", NULL);
+  fGeminiKeyControl->TextView()->HideTyping(true);
+  fGeminiKeyControl->SetExplicitMinSize(BSize(350, B_SIZE_UNSET));
+  fGeminiModelsControl = new BTextControl(B_TRANSLATE("Preferred models:"),
+                                          "", NULL);
+  fGeminiModelsControl->SetToolTip(B_TRANSLATE("Optional, separated by "
+    "commas: tried before the built-in list"));
+
+  BPopUpMenu* geminiVoiceMenu = new BPopUpMenu("");
+  {
+    static const char* kGeminiVoices[] = {
+      "Kore", "Aoede", "Leda", "Zephyr", "Puck", "Charon", "Fenrir",
+      "Orus", NULL
+    };
+    for (int32 i = 0; kGeminiVoices[i] != NULL; i++) {
+      BMessage* m = new BMessage('none');
+      m->AddString("voice", kGeminiVoices[i]);
+      geminiVoiceMenu->AddItem(new BMenuItem(kGeminiVoices[i], m));
+    }
+  }
+  fGeminiVoiceField = new BMenuField(B_TRANSLATE("Gemini voice:"),
+                                     geminiVoiceMenu);
+
+  fLocalLlmUrlControl = new BTextControl(B_TRANSLATE("Model server:"),
+                                         "", NULL);
+  fLocalLlmUrlControl->SetToolTip(B_TRANSLATE("OpenAI-compatible base "
+    "URL, e.g. http://192.168.1.20:8080/v1 (llama.cpp) or "
+    "http://192.168.1.20:11434/v1 (Ollama)"));
+  fLocalLlmModelControl = new BTextControl(B_TRANSLATE("Model:"), "",
+                                           NULL);
+  fLocalLlmModelControl->SetToolTip(B_TRANSLATE("A model that sees "
+    "images, e.g. qwen2.5vl or gemma3"));
+  fLocalSttUrlControl = new BTextControl(B_TRANSLATE("Speech to text:"),
+                                         "", NULL);
+  fLocalSttUrlControl->SetToolTip(B_TRANSLATE("Transcription endpoint, "
+    "e.g. http://192.168.1.20:8081/v1/audio/transcriptions "
+    "(whisper.cpp)"));
+  fLocalTtsUrlControl = new BTextControl(B_TRANSLATE("Text to speech:"),
+                                         "", NULL);
+  fLocalTtsUrlControl->SetToolTip(B_TRANSLATE("Speech endpoint, e.g. "
+    "http://192.168.1.20:8082/v1/audio/speech"));
+  fLocalTtsVoiceControl = new BTextControl(B_TRANSLATE("Voice:"), "",
+                                           NULL);
+
+  fWaitControl = new BTextControl(B_TRANSLATE("Wait for an answer (s):"),
+                                  "", NULL);
+  fWaitControl->SetToolTip(B_TRANSLATE("How long to wait for a model "
+    "before trying the next one, or giving up"));
+
+  BButton* saveAssistantButton = new BButton("save_assistant",
+    B_TRANSLATE("Save"), new BMessage(kMsgSaveAssistant));
+
+  BBox* geminiBox = new BBox("gemini_box");
+  geminiBox->SetLabel("Google Gemini");
+  BGridView* geminiGroup = new BGridView(B_USE_SMALL_SPACING, 4);
+  BLayoutBuilder::Grid<>(geminiGroup)
+    .SetInsets(B_USE_SMALL_SPACING)
+    .AddTextControl(fGeminiKeyControl, 0, 0)
+    .AddTextControl(fGeminiModelsControl, 0, 1)
+    .AddMenuField(fGeminiVoiceField, 0, 2)
+    .Add(new BStringView("gemini_info", B_TRANSLATE("Free key: "
+      "aistudio.google.com/apikey")), 1, 3)
+  .End();
+  geminiBox->AddChild(geminiGroup);
+
+  BBox* localBox = new BBox("local_box");
+  localBox->SetLabel(B_TRANSLATE("Local server"));
+  BGridView* localGroup = new BGridView(B_USE_SMALL_SPACING, 4);
+  BLayoutBuilder::Grid<>(localGroup)
+    .SetInsets(B_USE_SMALL_SPACING)
+    .AddTextControl(fLocalLlmUrlControl, 0, 0)
+    .AddTextControl(fLocalLlmModelControl, 0, 1)
+    .AddTextControl(fLocalSttUrlControl, 0, 2)
+    .AddTextControl(fLocalTtsUrlControl, 0, 3)
+    .AddTextControl(fLocalTtsVoiceControl, 0, 4)
+  .End();
+  localBox->AddChild(localGroup);
+
+  BLayoutBuilder::Group<>(assistantTab, B_VERTICAL, 6)
+    .SetInsets(B_USE_DEFAULT_SPACING)
+    .Add(fAssistantField)
+    .Add(geminiBox)
+    .Add(localBox)
+    .Add(fWaitControl)
+    .AddGlue()
+    .AddGroup(B_HORIZONTAL)
+      .AddGlue()
+      .Add(saveAssistantButton)
+    .End()
+  .End();
+
+  tabView->AddTab(assistantTab);
 
   // === Window layout ===
   BLayoutBuilder::Group<>(this, B_VERTICAL, 0)
@@ -777,6 +896,46 @@ MoeSettingsWindow::_LoadSettings(void)
     }
   }
 
+  // Voice assistant
+  BString backend = _ReadConfigString("voice_backend", "gemini");
+  backend.Trim();
+  BMenu* aMenu = fAssistantField->Menu();
+  for (int32 i = 0; i < aMenu->CountItems(); i++) {
+    const char* b;
+    if (aMenu->ItemAt(i)->Message()->FindString("backend", &b) == B_OK)
+      aMenu->ItemAt(i)->SetMarked(backend == b
+                                  || (i == 0 && backend != "local"));
+  }
+  BString geminiKey = _ReadConfigString("gemini_api_key", "");
+  geminiKey.Trim();
+  fGeminiKeyControl->SetText(geminiKey.String());
+  BString models = _ReadConfigString("gemini_model", "");
+  models.Trim();
+  models.ReplaceAll("\n", ", ");
+  fGeminiModelsControl->SetText(models.String());
+  BString geminiVoice = _ReadConfigString("gemini_voice", "Kore");
+  geminiVoice.Trim();
+  BMenu* gvMenu = fGeminiVoiceField->Menu();
+  for (int32 i = 0; i < gvMenu->CountItems(); i++)
+    gvMenu->ItemAt(i)->SetMarked(geminiVoice == gvMenu->ItemAt(i)->Label());
+  const struct { BTextControl* control; const char* file;
+                 const char* fallback; } localFields[] = {
+    { fLocalLlmUrlControl, "local_llm_url", "" },
+    { fLocalLlmModelControl, "local_llm_model", "" },
+    { fLocalSttUrlControl, "local_stt_url", "" },
+    { fLocalTtsUrlControl, "local_tts_url", "" },
+    { fLocalTtsVoiceControl, "local_tts_voice", "" },
+    { fWaitControl, "voice_wait", "12" },
+  };
+  for (size_t i = 0; i < sizeof(localFields) / sizeof(localFields[0]);
+       i++) {
+    BString value = _ReadConfigString(localFields[i].file,
+                                      localFields[i].fallback);
+    value.Trim();
+    localFields[i].control->SetText(value.String());
+  }
+  _UpdateAssistantFields();
+
   BString speed = _ReadConfigString("tts_speed", "160");
   BMenu* sMenu = fSpeedField->Menu();
   for (int32 i = 0; i < sMenu->CountItems(); i++) {
@@ -802,10 +961,21 @@ _WriteConfigFile(const char* filename, const char* content)
 }
 
 
+// A settings file only its owner can read: it holds an API key
+static void
+_WritePrivateConfigFile(const char* filename, const char* content)
+{
+  _WriteConfigFile(filename, content);
+  BString path(MOE_CONFIG_DIRECTORY);
+  path << filename;
+  chmod(path.String(), 0600);
+}
+
+
 void
 MoeSettingsWindow::_SaveAISettings(void)
 {
-  _WriteConfigFile("claude_api_key", fApiKeyControl->Text());
+  _WritePrivateConfigFile("claude_api_key", fApiKeyControl->Text());
 
   BMenuItem* modelItem = fModelField->Menu()->FindMarked();
   if (modelItem) {
@@ -822,6 +992,78 @@ MoeSettingsWindow::_SaveAISettings(void)
     _WriteConfigFile("system_prompt", prompt);
 
   MoeClaudeClient::Client()->ReloadSettings();
+}
+
+
+void
+MoeSettingsWindow::_UpdateAssistantFields(void)
+{
+  BMenuItem* item = fAssistantField->Menu()->FindMarked();
+  const char* backend = "gemini";
+  if (item != NULL)
+    item->Message()->FindString("backend", &backend);
+  bool local = strcmp(backend, "local") == 0;
+  fGeminiKeyControl->SetEnabled(!local);
+  fGeminiModelsControl->SetEnabled(!local);
+  fGeminiVoiceField->SetEnabled(!local);
+  fLocalLlmUrlControl->SetEnabled(local);
+  fLocalLlmModelControl->SetEnabled(local);
+  fLocalSttUrlControl->SetEnabled(local);
+  fLocalTtsUrlControl->SetEnabled(local);
+  fLocalTtsVoiceControl->SetEnabled(local);
+}
+
+
+void
+MoeSettingsWindow::_SaveAssistantSettings(void)
+{
+  BMenuItem* item = fAssistantField->Menu()->FindMarked();
+  const char* backend = "gemini";
+  if (item != NULL)
+    item->Message()->FindString("backend", &backend);
+  _WriteConfigFile("voice_backend", backend);
+
+  BString key(fGeminiKeyControl->Text());
+  key.Trim();
+  _WritePrivateConfigFile("gemini_api_key", key.String());
+
+  // One model per line in the file
+  BStringList models;
+  BString(fGeminiModelsControl->Text()).Split(",", true, models);
+  BString modelLines;
+  for (int32 i = 0; i < models.CountStrings(); i++) {
+    BString model(models.StringAt(i));
+    model.Trim();
+    if (model.Length() > 0)
+      modelLines << model << "\n";
+  }
+  _WriteConfigFile("gemini_model", modelLines.String());
+
+  BMenuItem* voice = fGeminiVoiceField->Menu()->FindMarked();
+  if (voice != NULL)
+    _WriteConfigFile("gemini_voice", voice->Label());
+
+  const struct { BTextControl* control; const char* file; } fields[] = {
+    { fLocalLlmUrlControl, "local_llm_url" },
+    { fLocalLlmModelControl, "local_llm_model" },
+    { fLocalSttUrlControl, "local_stt_url" },
+    { fLocalTtsUrlControl, "local_tts_url" },
+    { fLocalTtsVoiceControl, "local_tts_voice" },
+  };
+  for (size_t i = 0; i < sizeof(fields) / sizeof(fields[0]); i++) {
+    BString value(fields[i].control->Text());
+    value.Trim();
+    _WriteConfigFile(fields[i].file, value.String());
+  }
+
+  int wait = atoi(fWaitControl->Text());
+  if (wait < 3 || wait > 300)
+    wait = 12;
+  BString waitText;
+  waitText << wait;
+  fWaitControl->SetText(waitText.String());
+  _WriteConfigFile("voice_wait", waitText.String());
+  moe_log("settings", "voice assistant: %s", backend);
 }
 
 
@@ -1015,6 +1257,14 @@ MoeSettingsWindow::MessageReceived(BMessage* msg)
 
     case kMsgActivityToggle:
       MoeDebugLog::SetWindowEnabled(fActivityCheck->Value() != 0);
+      break;
+
+    case kMsgAssistantSelect:
+      _UpdateAssistantFields();
+      break;
+
+    case kMsgSaveAssistant:
+      _SaveAssistantSettings();
       break;
 
     case kMsgTtsToggle:
