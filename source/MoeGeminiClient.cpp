@@ -9,6 +9,7 @@
 //  (at your option) any later version.
 //
 
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <algorithm>
@@ -29,7 +30,9 @@
 #include <HttpRequest.h>
 #include <HttpResult.h>
 #include <HttpSession.h>
+#include <Language.h>
 #include <List.h>
+#include <Locale.h>
 #include <OS.h>
 #include <Url.h>
 #include "MoeDefs.h"
@@ -38,6 +41,7 @@
 #include "MoeAudio.h"
 #include "MoeGuideTools.h"
 #include "MoeJsonHelper.h"
+#include "MoeScreenText.h"
 #include "MoeGeminiClient.h"
 
 #undef B_TRANSLATION_CONTEXT
@@ -862,6 +866,117 @@ static const char* kLocalFields =
   "\"y\":{\"type\":\"number\"}";
 static const char* kLocalRequired = "\"say\",\"point\"";
 
+// The fast way: no screenshot, the screen described in words
+static const char* kLocalTextPrompt =
+  "You are Moe, a cute and friendly desktop mascot living on Haiku OS "
+  "(RenkuOS), and a guide for its user. The user asks by voice; the "
+  "question comes transcribed, with the screen described in words: the "
+  "windows from the front one, then the controls and the menus of the "
+  "front window, each with an id such as w1, c1 or m1. Reply with JSON "
+  "only: \"say\" is your answer, read aloud: in the user's language, one "
+  "or two short sentences, no markdown, lists or emoji. \"point\" is "
+  "true only when the user asked where something is or what to click, "
+  "and it is in the description; then \"target\" is its id. For a "
+  "greeting, small talk or a general question, \"point\" is false. The "
+  "description is what is on the screen: answer from it. Name commands "
+  "as the menus call them, and do not make up keyboard shortcuts.";
+
+static const char* kIdsNote =
+  " There is no screenshot now, only the description: for click, "
+  "double_click and right_click \"target\" is an id from it, never x "
+  "and y. To run a menu command, click its m id (for example to save, "
+  "the m id of Save); to press a button or use a field, click its c "
+  "id; switch_to takes a w id.";
+
+static const char* kLookNote =
+  " The screen is also described in words, with ids: for something "
+  "listed there, give its id in \"target\" rather than x and y.";
+
+
+// The language of the system, by name: small models sometimes answer in
+// another one
+static BString
+_SystemLanguage(void)
+{
+  BLanguage language;
+  if (BLocale::Default()->GetLanguage(&language) != B_OK)
+    return BString();
+  static const char* kNames[][2] = {
+    { "it", "Italian" }, { "en", "English" }, { "de", "German" },
+    { "fr", "French" }, { "es", "Spanish" }, { "pt", "Portuguese" },
+    { "nl", "Dutch" }, { "ru", "Russian" }, { "ja", "Japanese" }, };
+  for (size_t i = 0; i < sizeof(kNames) / sizeof(kNames[0]); i++) {
+    if (strcmp(language.Code(), kNames[i][0]) == 0)
+      return kNames[i][1];
+  }
+  BString name;
+  language.GetName(name);
+  return name;
+}
+
+
+// Questions about how things look need the screenshot; the rest is
+// answered from the screen in words
+static bool
+_NeedsLook(const BString& heard)
+{
+  // Beginnings of words, and whole words
+  static const char* kStems[] = {
+    "color", "colour", "immagin", "image", "foto", "photo", "pictur",
+    "figur", "disegn", "sfond", "wallpaper", "background", "pagin", "page",
+    "website", "scritt", "guard", "look", "sembr", "grafic", "video",
+    "messagg", "messag", "error", NULL };
+  static const char* kWords[] = {
+    "sito", "siti", "dice", "dicono", "say", "says", "vedi", "vede",
+    "vedo", "see", "leggi", "leggere", "leggimi", "legge", "read",
+    "aspetto", NULL };
+  static const char* kPhrases[] = {
+    "cosa c'", "cosa c\xe2\x80\x99", "what's on", "what is on", NULL };
+  BString text(heard);
+  text.ToLower();
+  for (int i = 0; kPhrases[i] != NULL; i++) {
+    if (text.FindFirst(kPhrases[i]) >= 0)
+      return true;
+  }
+  // Words: letters, and any byte of a UTF-8 letter
+  const char* s = text.String();
+  for (int32 start = 0; s[start] != '\0';) {
+    while (s[start] != '\0' && !isalpha((unsigned char)s[start])
+           && (unsigned char)s[start] < 0x80)
+      start++;
+    int32 end = start;
+    while (s[end] != '\0' && (isalpha((unsigned char)s[end])
+                              || (unsigned char)s[end] >= 0x80))
+      end++;
+    if (end > start) {
+      BString word(s + start, end - start);
+      for (int i = 0; kStems[i] != NULL; i++) {
+        if (word.StartsWith(kStems[i]))
+          return true;
+      }
+      for (int i = 0; kWords[i] != NULL; i++) {
+        if (word == kWords[i])
+          return true;
+      }
+    }
+    start = end;
+  }
+  return false;
+}
+
+
+// The JSON in a model's answer, maybe inside ``` fences or after words
+static BString
+_JsonIn(const BString& content)
+{
+  BString json;
+  int32 open = content.FindFirst('{');
+  int32 close = content.FindLast('}');
+  if (open >= 0 && close > open)
+    content.CopyInto(json, open, close - open + 1);
+  return json;
+}
+
 static const char* kBoundary = "----MoeVoiceFormBoundary7d3f2a";
 
 
@@ -1086,6 +1201,143 @@ _AsString(BMallocIO& data)
 }
 
 
+// One question to the local model, with the answer schema if the server
+// takes it. How long it took and the tokens go in the log.
+BString
+MoeGeminiClient::_LocalModel(const BString& url, const BString& model,
+                             const BString& messages,
+                             const BString& schema, bool image,
+                             int32* status)
+{
+  // A local server may first have to load the model, and reading a
+  // screenshot takes long without a big graphics card: more time than
+  // for a cloud model
+  bigtime_t savedWait = fWait;
+  fWait = std::max(fWait, (bigtime_t)(image ? 90000000 : 30000000));
+  BString response;
+  for (int32 attempt = 0; attempt < 2; attempt++) {
+    BString body("{");
+    if (model.Length() > 0)
+      body << "\"model\":\"" << MoeJsonHelper::Escape(model.String())
+           << "\",";
+    body << "\"messages\":" << messages << ",\"max_tokens\":400,"
+            "\"temperature\":0.3,\"stream\":false";
+    // Not every server takes a schema: the second try goes without
+    if (attempt == 0)
+      body << ",\"response_format\":{\"type\":\"json_schema\","
+              "\"json_schema\":{\"name\":\"answer\",\"schema\":"
+           << schema << "}}";
+    body << "}";
+    BMallocIO answer;
+    bigtime_t sent = system_time();
+    _PostLocal(url, body.String(), body.Length(), "application/json",
+               status, answer);
+    response = _AsString(answer);
+    BString usage = _Member(response, "usage");
+    double in = 0, out = 0;
+    _MemberNumber(usage, "prompt_tokens", &in);
+    _MemberNumber(usage, "completion_tokens", &out);
+    moe_log("perf", "%s, %s%s: HTTP %" B_PRId32 " in %.1f s, %.0f tokens "
+            "in, %.0f out", model.Length() > 0 ? model.String() : "model",
+            image ? "screenshot" : "screen in words",
+            attempt == 0 ? "" : ", no schema", *status, _Seconds(sent),
+            in, out);
+    if (*status != 400 && *status != 422 && *status != 500)
+      break;
+  }
+  fWait = savedWait;
+  if (*status != 200)
+    return response;
+  BStringList choices;
+  MoeJsonHelper::SplitObjects(_Member(response, "choices"), choices);
+  return choices.CountStrings() > 0
+    ? _MemberString(_Member(choices.StringAt(0), "message"), "content")
+    : BString();
+}
+
+
+// Ollama says what each model can do. The biggest that sees: the small
+// ones pick the wrong menu or action. For a fast model, should one be
+// wanted, the smallest that does not think aloud, one with tools first.
+// Asked once per server.
+void
+MoeGeminiClient::_DetectModels(const BString& llmUrl)
+{
+  BString base(llmUrl);
+  if (base.EndsWith("/chat/completions"))
+    base.Truncate(base.Length() - 17);
+  while (base.EndsWith("/"))
+    base.Truncate(base.Length() - 1);
+  if (base.EndsWith("/v1"))
+    base.Truncate(base.Length() - 3);
+  if (fModelsFor == base)
+    return;
+  fModelsFor = base;
+  fAutoVision = fAutoText = "";
+
+  bigtime_t start = system_time();
+  int32 status;
+  BMallocIO tags;
+  _PostLocal(BString(base) << "/api/tags", NULL, 0, NULL, &status, tags);
+  if (status != 200) {
+    moe_log("local", "no Ollama model list (HTTP %" B_PRId32 "): the "
+            "models set are used", status);
+    return;
+  }
+  BStringList models;
+  MoeJsonHelper::SplitObjects(_Member(_AsString(tags), "models"), models);
+  double visionSize = 0, textSize = 0;
+  bool textTools = false;
+  for (int32 i = 0; i < models.CountStrings(); i++) {
+    BString name = _MemberString(models.StringAt(i), "name");
+    double size = 0;
+    _MemberNumber(models.StringAt(i), "size", &size);
+    BString body("{\"model\":\"");
+    body << MoeJsonHelper::Escape(name.String()) << "\"}";
+    BMallocIO show;
+    _PostLocal(BString(base) << "/api/show", body.String(), body.Length(),
+               "application/json", &status, show);
+    if (status != 200)
+      continue;
+    BString can = _Member(_AsString(show), "capabilities");
+    bool vision = can.FindFirst("\"vision\"") >= 0;
+    bool tools = can.FindFirst("\"tools\"") >= 0;
+    bool thinking = can.FindFirst("\"thinking\"") >= 0;
+    if (vision && (fAutoVision.Length() == 0 || size > visionSize)) {
+      fAutoVision = name;
+      visionSize = size;
+    }
+    if (!thinking && can.FindFirst("\"completion\"") >= 0
+        && (fAutoText.Length() == 0 || (tools && !textTools)
+            || (tools == textTools && size < textSize))) {
+      fAutoText = name;
+      textSize = size;
+      textTools = tools;
+    }
+  }
+  moe_log("local", "%d models on the server (%.1f s): %s sees the "
+          "screen, %s for the rest", (int)models.CountStrings(),
+          _Seconds(start), fAutoVision.Length() > 0 ? fAutoVision.String()
+          : "none", fAutoText.Length() > 0 ? fAutoText.String() : "none");
+}
+
+
+// The answer with the screen in words
+BString
+MoeGeminiClient::_TextSchema(void)
+{
+  BString fields(fActions == "no"
+    ? "\"action\":{\"type\":\"string\",\"enum\":[\"none\"]},"
+      "\"target\":{\"type\":\"string\"},"
+    : MoeGuideTools::kActionsSchemaFields);
+  BString schema("{\"type\":\"object\",\"properties\":{");
+  schema << fields << "\"say\":{\"type\":\"string\"},"
+            "\"point\":{\"type\":\"boolean\"}},"
+            "\"required\":[\"say\",\"point\",\"action\"]}";
+  return schema;
+}
+
+
 void
 MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
                            BMessenger replyTo)
@@ -1162,7 +1414,7 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
     replyTo.SendMessage(&progress);
   }
 
-  // 2. The screen and what the user is looking at
+  // 2. What the user is looking at, and the screen in words
   BString context;
   MoeActiveWindowWatcher* watcher = MoeActiveWindowWatcher::Watcher();
   watcher->Lock();
@@ -1172,95 +1424,111 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
             << " (window: " << watcher->CurrentWin() << ")]\n";
   }
   watcher->Unlock();
-
-  bool isError;
-  BString shot = fGuide->Call("screenshot", "{\"max_size\":1024}",
-                              &isError);
-  BString imageData, imageType, shotInfo;
-  if (!isError) {
-    BStringList blocks;
-    MoeJsonHelper::SplitObjects(MoeJsonHelper::FindArray(shot, "content"),
-                                blocks);
-    for (int32 i = 0; i < blocks.CountStrings(); i++) {
-      BString type = _MemberString(blocks.StringAt(i), "type");
-      if (type == "image") {
-        imageData = _MemberString(blocks.StringAt(i), "data");
-        imageType = _MemberString(blocks.StringAt(i), "mimeType");
-      } else if (type == "text") {
-        shotInfo = _MemberString(blocks.StringAt(i), "text");
-      }
-    }
-  }
-  shot = "";
-
-  // 3. The model: text and image, a JSON answer
-  BString messages("[{\"role\":\"system\",\"content\":\"");
-  messages << MoeJsonHelper::Escape(_Prompt(kLocalPrompt).String())
-           << "\"}";
-  for (size_t i = 0; i < fLocalHistory.size(); i++) {
-    messages << ",{\"role\":\""
-             << (fLocalHistory[i].first ? "assistant" : "user")
-             << "\",\"content\":\""
-             << MoeJsonHelper::Escape(fLocalHistory[i].second.String())
-             << "\"}";
-  }
+  BString screen = MoeScreenText::Describe();
+  BString language = _SystemLanguage();
+  if (language.Length() > 0)
+    context << "[Answer in " << language << ".]\n";
   _ActionNote(context);
   BString question(context);
-  question << "\nQuestion: " << heard;
-  messages << ",{\"role\":\"user\",\"content\":[{\"type\":\"text\","
-              "\"text\":\"" << MoeJsonHelper::Escape(question.String())
-           << "\"}";
-  if (imageData.Length() > 0)
-    messages << ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:"
-             << (imageType.Length() > 0 ? imageType.String() : "image/png")
-             << ";base64," << imageData << "\"}}";
-  messages << "]}]";
-  imageData = "";
-
-  BString response;
+  question << "\n" << screen << "\nQuestion: " << heard;
+  BString history;
+  for (size_t i = 0; i < fLocalHistory.size(); i++) {
+    history << ",{\"role\":\""
+            << (fLocalHistory[i].first ? "assistant" : "user")
+            << "\",\"content\":\""
+            << MoeJsonHelper::Escape(fLocalHistory[i].second.String())
+            << "\"}";
+  }
+  // 3. The model: the screen in words, or a screenshot for the
+  // questions about how things look
+  BString textModel = _ReadSetting("local_text_model").Trim();
+  if (llmModel.Length() == 0 || textModel.Length() == 0) {
+    _DetectModels(llmUrl);
+    if (llmModel.Length() == 0)
+      llmModel = fAutoVision;
+    // One model for both, when it sees: a server with a small graphics
+    // card keeps one model loaded, and loading another takes seconds
+    if (textModel.Length() == 0)
+      textModel = llmModel.Length() > 0 ? llmModel : fAutoText;
+  }
+  BString content, json, shotInfo;
   int32 status = 0;
-  for (int32 attempt = 0; attempt < 2; attempt++) {
-    BString body("{");
-    if (llmModel.Length() > 0)
-      body << "\"model\":\"" << MoeJsonHelper::Escape(llmModel.String())
-           << "\",";
-    body << "\"messages\":" << messages << ",\"max_tokens\":400,"
-            "\"temperature\":0.3,\"stream\":false";
-    // Not every server takes a schema: the second try goes without
-    if (attempt == 0)
-      body << ",\"response_format\":{\"type\":\"json_schema\","
-              "\"json_schema\":{\"name\":\"answer\",\"schema\":"
-           << _Schema(kLocalFields, kLocalRequired) << "}}";
-    body << "}";
-    BMallocIO answer;
-    bigtime_t sent = system_time();
-    _PostLocal(llmUrl, body.String(), body.Length(), "application/json",
-               &status, answer);
-    response = _AsString(answer);
-    moe_log("local", "model%s: HTTP %" B_PRId32 " in %.1f s",
-            attempt == 0 ? "" : " (no schema)", status, _Seconds(sent));
-    if (status != 400 && status != 422 && status != 500)
-      break;
+  // Whether the screenshot is needed is decided here: small models ask
+  // for it all the time, or never
+  bool look = textModel.Length() == 0 || _NeedsLook(heard);
+  if (look && llmModel.Length() == 0 && textModel.Length() > 0) {
+    moe_log("local", "no model that sees: the screen in words only");
+    look = false;
+  } else if (look && textModel.Length() > 0) {
+    moe_log("local", "a question to look at the screen for");
   }
-  if (status != 200) {
-    _SendError(replyTo, _LocalError(B_TRANSLATE("Model"), response,
-                                    status, llmUrl).String());
-    return;
+  if (!look) {
+    BString prompt = _Prompt(kLocalTextPrompt);
+    if (fActions != "no")
+      prompt << kIdsNote;
+    BString messages("[{\"role\":\"system\",\"content\":\"");
+    messages << MoeJsonHelper::Escape(prompt.String()) << "\"}" << history
+             << ",{\"role\":\"user\",\"content\":\""
+             << MoeJsonHelper::Escape(question.String()) << "\"}]";
+    content = _LocalModel(llmUrl, textModel, messages, _TextSchema(),
+                          false, &status);
+    if (status != 200) {
+      _SendError(replyTo, _LocalError(B_TRANSLATE("Model"), content,
+                                      status, llmUrl).String());
+      return;
+    }
+    json = _JsonIn(content);
   }
 
-  BStringList choices;
-  MoeJsonHelper::SplitObjects(_Member(response, "choices"), choices);
-  BString content = choices.CountStrings() > 0
-    ? _MemberString(_Member(choices.StringAt(0), "message"), "content")
-    : BString();
-  // The JSON, maybe inside ``` fences or after some words
-  BString json;
-  int32 open = content.FindFirst('{');
-  int32 close = content.FindLast('}');
-  if (open >= 0 && close > open)
-    content.CopyInto(json, open, close - open + 1);
+  if (look) {
+    bool isError;
+    BString shot = fGuide->Call("screenshot", "{\"max_size\":1024}",
+                                &isError);
+    BString imageData, imageType;
+    if (!isError) {
+      BStringList blocks;
+      MoeJsonHelper::SplitObjects(MoeJsonHelper::FindArray(shot,
+                                                           "content"),
+                                  blocks);
+      for (int32 i = 0; i < blocks.CountStrings(); i++) {
+        BString type = _MemberString(blocks.StringAt(i), "type");
+        if (type == "image") {
+          imageData = _MemberString(blocks.StringAt(i), "data");
+          imageType = _MemberString(blocks.StringAt(i), "mimeType");
+        } else if (type == "text") {
+          shotInfo = _MemberString(blocks.StringAt(i), "text");
+        }
+      }
+    }
+    shot = "";
+    BString prompt = _Prompt(kLocalPrompt);
+    prompt << kLookNote;
+    BString messages("[{\"role\":\"system\",\"content\":\"");
+    messages << MoeJsonHelper::Escape(prompt.String()) << "\"}" << history
+             << ",{\"role\":\"user\",\"content\":[{\"type\":\"text\","
+                "\"text\":\"" << MoeJsonHelper::Escape(question.String())
+             << "\"}";
+    bool image = imageData.Length() > 0;
+    if (image)
+      messages << ",{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:"
+               << (imageType.Length() > 0 ? imageType.String()
+                                          : "image/png")
+               << ";base64," << imageData << "\"}}";
+    messages << "]}]";
+    imageData = "";
+    content = _LocalModel(llmUrl, llmModel, messages,
+                          _Schema(kLocalFields, kLocalRequired), image,
+                          &status);
+    if (status != 200) {
+      _SendError(replyTo, _LocalError(B_TRANSLATE("Model"), content,
+                                      status, llmUrl).String());
+      return;
+    }
+    json = _JsonIn(content);
+  }
+
   BString answer = _MemberString(json, "say");
-  if (answer.Length() == 0)
+  if (answer.Length() == 0 && json.Length() == 0)
     answer = content;        // plain text: the answer as it is
   answer.Trim();
   if (answer.Length() == 0) {
@@ -1268,8 +1536,10 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
     return;
   }
 
+  // Pointing: at an id of the screen in words, or where the model saw
   double x, y, width, height;
   if (_Member(json, "point") == "true"
+      && !fGuide->PointAtItem(_MemberString(json, "target"))
       && _MemberNumber(json, "x", &x) && _MemberNumber(json, "y", &y)
       && _MemberNumber(shotInfo, "width", &width)
       && _MemberNumber(shotInfo, "height", &height)) {
@@ -1284,7 +1554,7 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
   moe_log("local", "answer after %.1f s: %s", _Seconds(start),
           answer.String());
 
-  fLocalHistory.push_back(std::make_pair(false, question));
+  fLocalHistory.push_back(std::make_pair(false, BString("Question: ") << heard));
   fLocalHistory.push_back(std::make_pair(true, answer));
   while (fLocalHistory.size() > kMaxQuestions * 2)
     fLocalHistory.erase(fLocalHistory.begin(), fLocalHistory.begin() + 2);
@@ -1389,6 +1659,18 @@ MoeGeminiClient::_TestLocal(BMessage* msg, BMessenger replyTo)
       report << _LocalError(B_TRANSLATE("Model server"), response, status,
                             url) << "\n";
       ok = false;
+    }
+  }
+
+  if (ok && llmUrl.Length() > 0) {
+    fModelsFor = "";
+    _DetectModels(llmUrl);
+    if (fAutoVision.Length() > 0 || fAutoText.Length() > 0) {
+      BString line;
+      line.SetToFormat(B_TRANSLATE("Chosen when the fields are empty: %s"),
+        fAutoVision.Length() > 0 ? fAutoVision.String()
+                                 : fAutoText.String());
+      report << line << "\n";
     }
   }
 
@@ -1544,6 +1826,25 @@ MoeGeminiClient::_TakeAction(const BString& json, const BString& heard,
   _MemberNumber(shotInfo, "width", &action.width);
   _MemberNumber(shotInfo, "height", &action.height);
   fToRun.action = "";
+  // An id of the screen in words: what it is now, so that it is not
+  // something else when the action is done; and no command that deletes,
+  // closes or overwrites without a spoken yes
+  MoeScreenText::Item item;
+  if (action.action.Length() > 0
+      && MoeScreenText::Find(action.target, &item)) {
+    action.label = item.label;
+    if (action.action != "switch_to"
+        && MoeScreenText::IsDangerous(item.label)) {
+      moe_log("action", "%s \"%s\" not done: it needs a spoken yes",
+              item.id.String(), item.label.String());
+      BString line;
+      line.SetToFormat(B_TRANSLATE("I can't do \"%s\" for you yet: "
+        "commands that delete, close or overwrite will first need your "
+        "spoken yes."), item.label.String());
+      answer = line;     // not "I am doing it", then "I can't"
+      action.action = "";
+    }
+  }
 
   // The answer to "may I?"
   if (fPending.action.Length() > 0) {
@@ -1594,7 +1895,8 @@ MoeGeminiClient::_RunAction(void)
   }
   bigtime_t start = system_time();
   bool done = fGuide->Act(action.action, action.target, action.hasPoint,
-                          action.x, action.y, action.width, action.height);
+                          action.x, action.y, action.width, action.height,
+                          action.label);
   moe_log("action", "%s %s in %.1f s", action.action.String(),
           done ? "done" : "failed", _Seconds(start));
 }

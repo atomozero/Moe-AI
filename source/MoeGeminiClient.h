@@ -64,6 +64,14 @@ private:
   // The same with a server on the local network
   void    _AskLocal(const void* pcm, size_t size, BMessenger replyTo);
   void    _TestLocal(BMessage* msg, BMessenger replyTo);
+  // One question to a local model: the answer's text, or the server's
+  // response when status is not 200
+  BString _LocalModel(const BString& url, const BString& model,
+                      const BString& messages, const BString& schema,
+                      bool image, int32* status);
+  // Ollama: which models see and which is fast, chosen once per server
+  void    _DetectModels(const BString& llmUrl);
+  BString _TextSchema(void);
   // Action mode: the prompt and schema for it, the permission asked the
   // first time, then the action itself, done after the reply is shown
   BString _Prompt(const char* base);
@@ -98,12 +106,17 @@ private:
   bigtime_t         fWait;         // per model, before the next one
   // Local server: the conversation as text, user then assistant
   std::vector<std::pair<bool, BString> > fLocalHistory;
+  // The automatic choice of models, and the server it is for
+  BString           fModelsFor;
+  BString           fAutoVision;   // sees the screenshot
+  BString           fAutoText;     // fast, for the screen in words
   BString           fVoice;
   // voice_actions: "yes", "no", or empty to ask the first time
   BString           fActions;
   // The action waiting for the user's yes, then the one to run
   struct Action {
     BString action, target;
+    BString label;     // what the target id was then
     bool    hasPoint;
     double  x, y, width, height;
   };

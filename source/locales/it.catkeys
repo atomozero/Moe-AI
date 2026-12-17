@@ -1,4 +1,4 @@
-1	Italian	application/x-vnd.atomozero.Moe-AI	36659781
+1	Italian	application/x-vnd.atomozero.Moe-AI	1282010096
 {0, plural,one{# second}other{# seconds}}	MascotMenu		{0, plural,one{# secondo}other{# secondi}}
 About	MascotMenu		Informazioni
 bottom	MascotMenu		fondo
@@ -150,3 +150,9 @@ Could not save the recordings.	Wake		Non riesco a salvare le registrazioni.
 Now say "Hey Moe" to call me.	Wake		Ora di' "Ehi Moe" per chiamarmi.
 Close	Wake		Chiudi
 OK, I stopped.	Voice		Va bene, mi fermo.
+Vision model:	SettingsWindow		Modello con la vista:
+A model that sees images, for the questions that need the screenshot, e.g. qwen2.5vl or gemma3. Empty: Moe chooses (Ollama)	SettingsWindow		Un modello che vede le immagini, per le domande che richiedono lo screenshot, per esempio qwen2.5vl o gemma3. Vuoto: sceglie Moe (Ollama)
+Fast model:	SettingsWindow		Modello veloce:
+For the questions answered from the screen described in words, without a screenshot. Empty: the vision model, which then need not be loaded again	SettingsWindow		Per le domande a cui si risponde con lo schermo descritto a parole, senza screenshot. Vuoto: il modello con la vista, che così non va ricaricato
+Chosen when the fields are empty: %s	GeminiClient		Scelto se i campi sono vuoti: %s
+I can't do "%s" for you yet: commands that delete, close or overwrite will first need your spoken yes.	GeminiClient		Non posso ancora fare "%s" al posto tuo: i comandi che cancellano, chiudono o sovrascrivono avranno prima bisogno del tuo sì a voce.

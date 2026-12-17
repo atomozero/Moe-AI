@@ -52,8 +52,14 @@ public:
   // target the app, window, text or key; x and y (0..1000 of the last
   // screenshot, if hasPoint) where to click. Returns false, with the
   // reason in the log, if it could not be done.
+  // label: what an id of the screen in words was when the model chose
+  // it; the action is not done if it now names something else
   bool    Act(const BString& action, const BString& target, bool hasPoint,
-              double x, double y, double width, double height);
+              double x, double y, double width, double height,
+              const BString& label = BString());
+  // Shows where an item of the screen in words is (MoeScreenText), by
+  // its id; false if it has no place, like a menu command
+  bool    PointAtItem(const BString& id);
   static const char* kActionsPrompt;
   static const char* kActionsSchemaFields;   // for the answer schema
 

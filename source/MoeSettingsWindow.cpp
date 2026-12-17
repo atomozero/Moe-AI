@@ -522,10 +522,16 @@ MoeSettingsWindow::MoeSettingsWindow(void)
   fLocalLlmUrlControl->SetToolTip(B_TRANSLATE("OpenAI-compatible base "
     "URL, e.g. http://192.168.1.20:8080/v1 (llama.cpp) or "
     "http://192.168.1.20:11434/v1 (Ollama)"));
-  fLocalLlmModelControl = new BTextControl(B_TRANSLATE("Model:"), "",
-                                           NULL);
+  fLocalLlmModelControl = new BTextControl(B_TRANSLATE("Vision model:"),
+                                           "", NULL);
   fLocalLlmModelControl->SetToolTip(B_TRANSLATE("A model that sees "
-    "images, e.g. qwen2.5vl or gemma3"));
+    "images, for the questions that need the screenshot, e.g. qwen2.5vl "
+    "or gemma3. Empty: Moe chooses (Ollama)"));
+  fLocalTextModelControl = new BTextControl(B_TRANSLATE("Fast model:"),
+                                            "", NULL);
+  fLocalTextModelControl->SetToolTip(B_TRANSLATE("For the questions "
+    "answered from the screen described in words, without a screenshot. "
+    "Empty: the vision model, which then need not be loaded again"));
   fLocalSttUrlControl = new BTextControl(B_TRANSLATE("Speech to text:"),
                                          "", NULL);
   fLocalSttUrlControl->SetToolTip(B_TRANSLATE("Transcription endpoint, "
@@ -568,11 +574,12 @@ MoeSettingsWindow::MoeSettingsWindow(void)
     .SetInsets(B_USE_SMALL_SPACING)
     .AddTextControl(fLocalLlmUrlControl, 0, 0)
     .AddTextControl(fLocalLlmModelControl, 0, 1)
-    .AddTextControl(fLocalSttUrlControl, 0, 2)
-    .AddTextControl(fLocalTtsUrlControl, 0, 3)
-    .AddTextControl(fLocalTtsVoiceControl, 0, 4)
+    .AddTextControl(fLocalTextModelControl, 0, 2)
+    .AddTextControl(fLocalSttUrlControl, 0, 3)
+    .AddTextControl(fLocalTtsUrlControl, 0, 4)
+    .AddTextControl(fLocalTtsVoiceControl, 0, 5)
     .Add(fTestLocalButton = new BButton("test_local",
-      B_TRANSLATE("Test connection"), new BMessage(kMsgTestLocal)), 1, 5)
+      B_TRANSLATE("Test connection"), new BMessage(kMsgTestLocal)), 1, 6)
   .End();
   localBox->AddChild(localGroup);
 
@@ -991,6 +998,7 @@ MoeSettingsWindow::_LoadSettings(void)
                  const char* fallback; } localFields[] = {
     { fLocalLlmUrlControl, "local_llm_url", "" },
     { fLocalLlmModelControl, "local_llm_model", "" },
+    { fLocalTextModelControl, "local_text_model", "" },
     { fLocalSttUrlControl, "local_stt_url", "" },
     { fLocalTtsUrlControl, "local_tts_url", "" },
     { fLocalTtsVoiceControl, "local_tts_voice", "" },
@@ -1077,6 +1085,7 @@ MoeSettingsWindow::_UpdateAssistantFields(void)
   fGeminiVoiceField->SetEnabled(!local);
   fLocalLlmUrlControl->SetEnabled(local);
   fLocalLlmModelControl->SetEnabled(local);
+  fLocalTextModelControl->SetEnabled(local);
   fLocalSttUrlControl->SetEnabled(local);
   fLocalTtsUrlControl->SetEnabled(local);
   fLocalTtsVoiceControl->SetEnabled(local);
@@ -1137,6 +1146,7 @@ MoeSettingsWindow::_SaveAssistantSettings(void)
   const struct { BTextControl* control; const char* file; } fields[] = {
     { fLocalLlmUrlControl, "local_llm_url" },
     { fLocalLlmModelControl, "local_llm_model" },
+    { fLocalTextModelControl, "local_text_model" },
     { fLocalSttUrlControl, "local_stt_url" },
     { fLocalTtsUrlControl, "local_tts_url" },
     { fLocalTtsVoiceControl, "local_tts_voice" },

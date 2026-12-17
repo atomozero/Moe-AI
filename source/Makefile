@@ -55,7 +55,7 @@ SRCS=	MoeForwardFilter.cpp \
 	MoeGuideTools.cpp \
 	MoeAudio.cpp \
 	MoeGeminiClient.cpp \
-	MoeVoice.cpp MoeDebugLog.cpp MoeWake.cpp \
+	MoeVoice.cpp MoeDebugLog.cpp MoeWake.cpp MoeScreenText.cpp \
 	MoeApplication.cpp
 
 #	specify the resource files to use
@@ -91,6 +91,7 @@ LIBPATHS=
 #	thes use the form: #include <header>
 #	source file directories are NOT auto-included here
 SYSTEM_INCLUDE_PATHS = /system/develop/headers/private/interface \
+	/system/develop/headers/private/app \
 	/system/develop/headers/private/netservices2 \
 	/system/develop/headers/private/shared
 

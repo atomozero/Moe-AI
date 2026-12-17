@@ -32,6 +32,7 @@
 #include "MoeDefs.h"
 #include "MoeDebugLog.h"
 #include "MoeJsonHelper.h"
+#include "MoeScreenText.h"
 #include "MoeGuideTools.h"
 #include "MoeActiveWindowWatcher.h"
 
@@ -620,7 +621,7 @@ MoeGuideTools::_Click(BPoint point, const char* button, int count)
 bool
 MoeGuideTools::Act(const BString& action, const BString& target,
                    bool hasPoint, double x, double y, double width,
-                   double height)
+                   double height, const BString& label)
 {
   moe_log("action", "%s %s", action.String(), target.String());
   // 0..1000 of the screenshot -> its pixels -> the screen
@@ -633,6 +634,41 @@ MoeGuideTools::Act(const BString& action, const BString& target,
       hasPoint = false;
   } else {
     hasPoint = false;
+  }
+
+  // An id from the screen in words: its place, or its menu command
+  MoeScreenText::Item item;
+  bool found = MoeScreenText::Find(target, &item);
+  if (label.Length() > 0 && (!found || item.label != label)) {
+    moe_log("action", "%s is no longer \"%s\": not done", target.String(),
+            label.String());
+    return false;
+  }
+  if (found && MoeScreenText::IsDangerous(item.label)
+      && action != "switch_to") {
+    moe_log("action", "%s \"%s\" not done: it needs a spoken yes",
+            item.id.String(), item.label.String());
+    return false;
+  }
+  if (found) {
+    if (!item.menu.empty()) {
+      if (action == "click" || action == "double_click") {
+        status_t status = MoeScreenText::RunMenu(item);
+        moe_log("action", "menu %s \"%s\": %s", item.id.String(),
+                item.label.String(), strerror(status));
+        return status == B_OK;
+      }
+    } else if (item.frame.IsValid()) {
+      point.x = roundf((item.frame.left + item.frame.right) / 2);
+      point.y = roundf((item.frame.top + item.frame.bottom) / 2);
+      hasPoint = true;
+    }
+    if (action == "switch_to" && item.id.StartsWith("w")) {
+      status_t status = MoeScreenText::Activate(item);
+      moe_log("action", "window %s \"%s\" to the front: %s",
+              item.id.String(), item.label.String(), strerror(status));
+      return status == B_OK;
+    }
   }
 
   // Keys and text are for the user's application, not for Moe's chat
@@ -684,6 +720,27 @@ MoeGuideTools::Act(const BString& action, const BString& target,
   }
   moe_log("action", "unknown action \"%s\"", action.String());
   return false;
+}
+
+
+bool
+MoeGuideTools::PointAtItem(const BString& id)
+{
+  MoeScreenText::Item item;
+  if (!MoeScreenText::Find(id, &item))
+    return false;
+  // A menu command has no place of its own: its menu's title
+  BRect place = item.frame.IsValid() ? item.frame : item.hint;
+  if (!place.IsValid())
+    return false;
+  BPoint point(roundf((place.left + place.right) / 2),
+               roundf((place.top + place.bottom) / 2));
+  moe_log("point", "at %s \"%s\": %.0f,%.0f", item.id.String(),
+          item.label.String(), point.x, point.y);
+  BMessage msg(MOE_POINT_AT);
+  msg.AddPoint("point", point);
+  be_app_messenger.SendMessage(&msg);
+  return true;
 }
 
 

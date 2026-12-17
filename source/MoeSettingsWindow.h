@@ -116,6 +116,7 @@ private:
   BMenuField*   fGeminiVoiceField;
   BTextControl* fLocalLlmUrlControl;
   BTextControl* fLocalLlmModelControl;
+  BTextControl* fLocalTextModelControl;
   BTextControl* fLocalSttUrlControl;
   BTextControl* fLocalTtsUrlControl;
   BTextControl* fLocalTtsVoiceControl;
