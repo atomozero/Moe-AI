@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <File.h>
 #include <MediaRecorder.h>
 #include <MediaRoster.h>
 #include <SoundPlayer.h>
@@ -158,10 +159,11 @@ static const int32 kFrameSamples = MoeVoiceRecorder::kRate / 50;
 static const int32 kWarmupSamples = MoeVoiceRecorder::kRate / 4;
 // Then 0.5 s set the level of the room (TV, fan)
 static const int32 kCalibrationFrames = 25;
-// Speech: 3 loud frames in a row; end: 1 s of quiet after speech;
+// Speech: 3 loud frames in a row; end: 0.7 s of quiet after speech
+// (voice_end_pause in the settings, in seconds, for who speaks slowly);
 // give up after 7 s of nothing and stop after 15 s anyway
 static const int32 kSpeechFrames = 3;
-static const int32 kEndQuietFrames = 50;
+static const float kDefaultEndPause = 0.7f;
 static const int32 kNoSpeechFrames = 350;
 static const int32 kMaxFrames = 750;
 static const float kMinThreshold = 0.025f;
@@ -185,6 +187,24 @@ MoeVoiceRecorder::~MoeVoiceRecorder(void)
 }
 
 
+// The quiet that ends a question, in frames
+int32
+MoeVoiceRecorder::_EndQuietFrames(void)
+{
+  float seconds = kDefaultEndPause;
+  BString path(MOE_CONFIG_DIRECTORY);
+  path << "voice_end_pause";
+  BFile file(path.String(), B_READ_ONLY);
+  char text[16] = {};
+  if (file.InitCheck() == B_OK && file.Read(text, sizeof(text) - 1) > 0) {
+    float value = strtof(text, NULL);
+    if (value >= 0.3f && value <= 5.0f)
+      seconds = value;
+  }
+  return (int32)(seconds * 50 + 0.5f);
+}
+
+
 status_t
 MoeVoiceRecorder::Start(void)
 {
@@ -205,6 +225,7 @@ MoeVoiceRecorder::Start(void)
   fSpeech = false;
   fLoudRun = fQuietRun = 0;
   fNotified = false;
+  fEndQuietFrames = _EndQuietFrames();
 
   BMediaRoster* roster = BMediaRoster::Roster();
   media_node input;
@@ -405,7 +426,7 @@ MoeVoiceRecorder::_Frame(float rms)
     _Judge(rms);
   }
 
-  if (fSpeech && fQuietRun >= kEndQuietFrames)
+  if (fSpeech && fQuietRun >= fEndQuietFrames)
     done = true;
   else if (!fSpeech && fFrames >= kNoSpeechFrames)
     done = true;

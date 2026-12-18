@@ -52,6 +52,7 @@ public:
   bool     IsRecording(void) const { return fRecording; }
 
 private:
+  static int32    _EndQuietFrames(void);
   static void _Process(void* cookie, bigtime_t time, void* data,
                        size_t size, const media_format& format);
   void     _Feed(const void* data, size_t size,
@@ -83,6 +84,7 @@ private:
   float           fThreshold;
   bool            fSpeech;
   int32           fLoudRun, fQuietRun;
+  int32           fEndQuietFrames;
   bool            fNotified;
 };
 

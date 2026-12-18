@@ -73,6 +73,12 @@ static const size_t kMaxQuestions = 6;
 // (voice_wait, in seconds, in the settings)
 static const int32 kDefaultWaitSeconds = 12;
 static const int32 kTimedOut = -1;
+// A model that has not answered by then is helped by the next one
+static const bigtime_t kHedgeDelay = 5 * 1000000LL;
+// JPEG: smaller than PNG to send over Wi-Fi
+static const char* kShotArgs = "{\"max_size\":1024,\"format\":\"jpeg\"}";
+// A screenshot taken while the user speaks is used for the question
+static const bigtime_t kEarlyShotAge = 30 * 1000000LL;
 
 
 // Dictation ends by itself after this long without words
@@ -312,6 +318,7 @@ MoeGeminiClient::MoeGeminiClient(void)
     fContinued(false)
 {
   fStepCount = 0;
+  fEarlyShotAt = 0;
 }
 
 
@@ -402,6 +409,7 @@ MoeGeminiClient::MessageReceived(BMessage* msg)
     }
 
     case MOE_LOCAL_WARM:
+      _ShootEarly();
       _Warm();
       break;
 
@@ -507,52 +515,70 @@ MoeGeminiClient::_SaveUsedUp(void)
 }
 
 
+// Sends a request; the answer arrives later in the result
+BHttpResult
+MoeGeminiClient::_Send(const char* model, const BString& body,
+                       bigtime_t timeout)
+{
+  BString url(kApiBase);
+  url << model << ":generateContent";
+  BHttpRequest request(BUrl(url.String(), true));
+  request.SetMethod(BHttpMethod(BHttpMethod::Post));
+  request.SetTimeout(timeout);
+
+  BHttpFields fields;
+  fields.AddField("x-goog-api-key", fApiKey.String());
+  fields.AddField("content-type", "application/json");
+  request.SetFields(fields);
+
+  auto data = std::make_unique<BMallocIO>();
+  data->Write(body.String(), body.Length());
+  data->Seek(0, SEEK_SET);
+  request.SetRequestBody(std::move(data), "application/json",
+                         body.Length());
+  return fHttpSession->Execute(std::move(request));
+}
+
+
+// The text of an answer that has arrived, and its HTTP status
 BString
-MoeGeminiClient::_Post(const char* model, const BString& body,
-                       int32* status, bigtime_t timeout)
+MoeGeminiClient::_Collect(BHttpResult& result, const char* model,
+                          int32* status)
 {
   *status = 0;
   try {
-    BString url(kApiBase);
-    url << model << ":generateContent";
-    BHttpRequest request(BUrl(url.String(), true));
-    request.SetMethod(BHttpMethod(BHttpMethod::Post));
-    request.SetTimeout(timeout);
-
-    BHttpFields fields;
-    fields.AddField("x-goog-api-key", fApiKey.String());
-    fields.AddField("content-type", "application/json");
-    request.SetFields(fields);
-
-    auto data = std::make_unique<BMallocIO>();
-    data->Write(body.String(), body.Length());
-    data->Seek(0, SEEK_SET);
-    request.SetRequestBody(std::move(data), "application/json",
-                           body.Length());
-
-    // Wait for the answer, but not beyond the timeout: the request's own
-    // timeout does not cover a server that is slow to answer
-    BHttpResult result = fHttpSession->Execute(std::move(request));
-    bigtime_t deadline = system_time() + timeout;
-    while (!result.HasBody()) {
-      if (atomic_get(&sCancel) != 0) {
-        fHttpSession->Cancel(result);
-        *status = kTimedOut;
-        return BString();
-      }
-      if (system_time() > deadline) {
-        fHttpSession->Cancel(result);
-        *status = kTimedOut;
-        return BString();
-      }
-      snooze(50000);
-    }
     BHttpBody& httpBody = result.Body();
     BString response;
     if (httpBody.text.has_value())
       response = httpBody.text.value();
     *status = result.Status().code;
     return response;
+  } catch (...) {
+    moe_log("gemini", "request to %s failed (network)", model);
+    return BString();
+  }
+}
+
+
+BString
+MoeGeminiClient::_Post(const char* model, const BString& body,
+                       int32* status, bigtime_t timeout)
+{
+  *status = 0;
+  try {
+    BHttpResult result = _Send(model, body, timeout);
+    // Wait for the answer, but not beyond the timeout: the request's own
+    // timeout does not cover a server that is slow to answer
+    bigtime_t deadline = system_time() + timeout;
+    while (!result.HasBody()) {
+      if (atomic_get(&sCancel) != 0 || system_time() > deadline) {
+        fHttpSession->Cancel(result);
+        *status = kTimedOut;
+        return BString();
+      }
+      snooze(50000);
+    }
+    return _Collect(result, model, status);
   } catch (...) {
     moe_log("gemini", "request to %s failed (network)", model);
     return BString();
@@ -622,9 +648,15 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
 
   // One request: the voice and the screen together, and one answer
   // with what to say and where to point
-  bool isError;
-  BString shot = fGuide->Call("screenshot", "{\"max_size\":1024}",
-                              &isError);
+  bool isError = false;
+  BString shot;
+  if (fEarlyShot.Length() > 0
+      && system_time() - fEarlyShotAt < kEarlyShotAge) {
+    shot = fEarlyShot;
+    moe_log("gemini", "screenshot taken while listening");
+  } else
+    shot = fGuide->Call("screenshot", kShotArgs, &isError);
+  fEarlyShot = "";
   BString imageData, imageType, shotInfo;
   if (!isError) {
     BStringList blocks;
@@ -714,33 +746,96 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
     if (fModels.StringAt(n) != fLastGood)
       order.Add(fModels.StringAt(n));
   }
-  for (int32 n = 0; n < order.CountStrings(); n++) {
-    model = order.StringAt(n);
-    if (fUsedUp.HasString(model) || _IsPaused(model))
-      continue;
-    bigtime_t sent = system_time();
-    response = _Post(model.String(), body, &status, fWait);
-    if (status == kTimedOut)
-      moe_log("gemini", "%s: no answer in %.1f s, next model",
-              model.String(), _Seconds(sent));
-    else
-      moe_log("gemini", "%s: HTTP %" B_PRId32 " in %.1f s%s",
-              model.String(), status, _Seconds(sent),
-              status == 429 ? " (daily quota used up)"
-              : status == 503 ? " (overloaded)" : "");
-    if (status == 200) {
-      fLastGood = model;
+  // A model that is slow to answer gets company: after kHedgeDelay the
+  // next one is asked too, and the first answer wins
+  struct Asked {
+    BString     model;
+    BHttpResult result;
+    bigtime_t   sent;
+  };
+  std::vector<Asked> asked;
+  int32 next = 0;
+  bigtime_t lastSent = 0;
+  bool done = false;
+  status = 0;
+  while (!done) {
+    bool start = asked.empty()
+      || (asked.size() == 1 && system_time() - lastSent > kHedgeDelay);
+    while (start && next < order.CountStrings()) {
+      BString candidate = order.StringAt(next++);
+      if (fUsedUp.HasString(candidate) || _IsPaused(candidate))
+        continue;
+      try {
+        lastSent = system_time();
+        asked.push_back(Asked{candidate,
+                              _Send(candidate.String(), body, fWait),
+                              lastSent});
+        if (asked.size() > 1)
+          moe_log("gemini", "%s is slow: asking %s too",
+                  asked[0].model.String(), candidate.String());
+      } catch (...) {
+        moe_log("gemini", "request to %s failed (network)",
+                candidate.String());
+        continue;
+      }
       break;
     }
-    if (status == 429) {
-      fUsedUp.Add(model);                          // used up for today
-      _SaveUsedUp();
-    } else if (status == kTimedOut || status == 0 || status >= 500) {
-      _Pause(model);                               // overloaded or slow
-    } else {
-      break;                                       // a real error
+    if (asked.empty())
+      break;                                       // no model left
+    if (atomic_get(&sCancel) != 0) {
+      for (size_t i = 0; i < asked.size(); i++)
+        fHttpSession->Cancel(asked[i].result);
+      status = kTimedOut;
+      break;
     }
+
+    for (size_t i = 0; i < asked.size() && !done; i++) {
+      Asked& one = asked[i];
+      int32 code;
+      BString text;
+      if (one.result.HasBody()) {
+        text = _Collect(one.result, one.model.String(), &code);
+        moe_log("gemini", "%s: HTTP %" B_PRId32 " in %.1f s%s",
+                one.model.String(), code, _Seconds(one.sent),
+                code == 429 ? " (daily quota used up)"
+                : code == 503 ? " (overloaded)" : "");
+      } else if (system_time() - one.sent > fWait) {
+        fHttpSession->Cancel(one.result);
+        code = kTimedOut;
+        moe_log("gemini", "%s: no answer in %.1f s, next model",
+                one.model.String(), _Seconds(one.sent));
+      } else
+        continue;
+
+      model = one.model;
+      status = code;
+      response = text;
+      if (code == 200) {
+        fLastGood = model;
+        done = true;
+      } else if (code == 429) {
+        fUsedUp.Add(model);                        // used up for today
+        _SaveUsedUp();
+      } else if (code == kTimedOut || code == 0 || code >= 500) {
+        _Pause(model);                             // overloaded or slow
+      } else {
+        done = true;                               // a real error
+      }
+      if (done) {
+        for (size_t j = 0; j < asked.size(); j++) {
+          if (j != i)
+            fHttpSession->Cancel(asked[j].result);
+        }
+      } else {
+        asked.erase(asked.begin() + i);
+        lastSent = 0;                              // the next one now
+      }
+      break;
+    }
+    if (!done)
+      snooze(50000);
   }
+  asked.clear();
   if (status == kTimedOut)
     status = 503;
   if (status != 200) {
@@ -855,11 +950,13 @@ MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
   // The voice models in order, each with its own daily quota
   int32 status = 0;
   BString response;
+  bool tried = false;
   for (int32 i = 0; kTtsModels[i] != NULL && atomic_get(&sCancel) == 0;
        i++) {
     BString model(kTtsModels[i]);
     if (fUsedUp.HasString(model) || _IsPaused(model))
       continue;
+    tried = true;
     bigtime_t start = system_time();
     response = _Post(model.String(), body, &status, 15000000);
     moe_log("tts", "%s: HTTP %" B_PRId32 " in %.1f s", model.String(),
@@ -875,6 +972,9 @@ MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
       break;
     }
   }
+  // Every voice used up for today: say so, not "no connection"
+  if (!tried && fUsedUp.HasString(kTtsModels[0]))
+    status = 429;
 
   // The audio is a long base64 string: find it and decode it where it
   // is rather than copying it through the JSON helpers
@@ -1445,6 +1545,26 @@ struct WarmRequest {
 
 // While the user speaks, Ollama loads the model and keeps it for half an
 // hour; without it the first question after a pause waits for it
+// While the user speaks, the screen for the question is taken already:
+// the question does not wait for it
+void
+MoeGeminiClient::_ShootEarly(void)
+{
+  fEarlyShot = "";
+  if (_ReadSetting("voice_backend").Trim() == "local" || fDictating
+      || fGuide == NULL)
+    return;
+  bool isError;
+  bigtime_t start = system_time();
+  BString shot = fGuide->Call("screenshot", kShotArgs, &isError);
+  if (isError)
+    return;
+  fEarlyShot = shot;
+  fEarlyShotAt = system_time();
+  moe_log("gemini", "screenshot while listening in %.2f s", _Seconds(start));
+}
+
+
 void
 MoeGeminiClient::_Warm(void)
 {
@@ -1699,8 +1819,7 @@ MoeGeminiClient::_LocalAnswer(const BString& heard, const BString& llmUrl,
 
   if (look) {
     bool isError;
-    BString shot = fGuide->Call("screenshot", "{\"max_size\":1024}",
-                                &isError);
+    BString shot = fGuide->Call("screenshot", kShotArgs, &isError);
     BString imageData, imageType;
     if (!isError) {
       BStringList blocks;

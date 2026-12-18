@@ -25,6 +25,7 @@ class MoeGuideTools;
 namespace BPrivate {
 namespace Network {
 class BHttpSession;
+class BHttpResult;
 }
 }
 
@@ -99,6 +100,13 @@ private:
                      BMallocIO& out, bigtime_t wait = 0);
   BString _Post(const char* model, const BString& body, int32* status,
                 bigtime_t timeout);
+  BPrivate::Network::BHttpResult _Send(const char* model,
+                                       const BString& body,
+                                       bigtime_t timeout);
+  BString _Collect(BPrivate::Network::BHttpResult& result,
+                   const char* model, int32* status);
+  // Takes the screenshot while the user speaks
+  void    _ShootEarly(void);
   BString _Contents(const std::vector<Turn>& current);
   void    _LoadSettings(void);
   void    _SaveUsedUp(void);
@@ -118,6 +126,8 @@ private:
   BString           fLastGood;     // the model that answered last
   BString           fBackend;      // voice_backend: gemini or local
   bigtime_t         fWait;         // per model, before the next one
+  BString           fEarlyShot;    // taken while the user spoke
+  bigtime_t         fEarlyShotAt;
   // Local server: the conversation as text, user then assistant
   std::vector<std::pair<bool, BString> > fLocalHistory;
   // The automatic choice of models, and the server it is for
