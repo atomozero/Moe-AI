@@ -61,7 +61,12 @@ private:
   };
 
   void    _Ask(const void* pcm, size_t size, BMessenger replyTo);
-  void    _Speak(const BString& text, BMessenger replyTo);
+  void    _Speak(const BString& text, BMessenger replyTo,
+                 bool runAction = false);
+  void    _QueueThen(const BString& json);
+  void    _RunChain(BString& answer);
+  BString _ActiveWindow(void);
+  void    _WaitForWindow(const BString& before, bigtime_t most);
   // The same with a server on the local network
   void    _AskLocal(const void* pcm, size_t size, BMessenger replyTo);
   void    _TestLocal(BMessage* msg, BMessenger replyTo);
@@ -150,6 +155,8 @@ private:
   Action            fToRun;
   // An action that cannot be undone, waiting for the user's yes
   Action            fConfirm;
+  // Typing and keys to do right after fToRun
+  std::vector<Action> fThen;
   BString           fTyped;      // the text last typed, for the Terminal
   BString           fResult;     // of the last file or system action
   // A task of several steps: what was asked, the system prompt and the

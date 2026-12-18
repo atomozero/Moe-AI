@@ -65,7 +65,7 @@ static const char* kApiBase =
 static const char* kDefaultModels[] = {
   "gemini-3.8-flash", "gemini-3.7-flash", "gemini-3.6-flash",
   "gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash",
-  "gemini-2.5-flash-lite", NULL
+  NULL
 };
 static const char* kTtsModels[] = {
   "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts",
@@ -120,6 +120,18 @@ static const char* kAnswerFields =
   "\"x\":{\"type\":\"number\"},"
   "\"y\":{\"type\":\"number\"}";
 static const char* kAnswerRequired = "\"heard\",\"say\",\"point\"";
+// Typing and keys right after the action, in the same answer
+static const char* kThenField =
+  ",\"then\":{\"type\":\"array\",\"maxItems\":3,\"items\":{"
+  "\"type\":\"object\",\"properties\":{\"action\":{\"type\":\"string\","
+  "\"enum\":[\"type\",\"append\",\"key\"]},\"target\":{\"type\":"
+  "\"string\"}},\"required\":[\"action\",\"target\"]}}";
+static const char* kThenNote =
+  " When the request needs typing or keys right after the action (click "
+  "a field, then type, then press Enter), put them in \"then\", in "
+  "order, instead of waiting for another question; otherwise leave "
+  "\"then\" out.";
+static const int32 kMaxThen = 3;
 
 
 static MoeGeminiClient* sClient = NULL;
@@ -615,6 +627,20 @@ _MemberNumber(const BString& obj, const char* key, double* value)
 static bool _AsksDictation(const BString& heard);
 
 
+// The lite models answer as well with the least thinking, and sooner;
+// the others take only LOW
+static BString
+_ThinkingFor(const BString& model, const BString& body)
+{
+  if (model.FindFirst("-lite") < 0)
+    return body;
+  BString lite(body);
+  lite.Replace("\"thinkingLevel\":\"LOW\"", "\"thinkingLevel\":\"MINIMAL\"",
+               1);
+  return lite;
+}
+
+
 void
 MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
 {
@@ -648,6 +674,14 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
             << " (window: " << watcher->CurrentWin() << ")]";
   }
   watcher->Unlock();
+  // The date and time: otherwise the model guesses the day from the
+  // clock in the screenshot
+  time_t now = time(NULL);
+  struct tm local;
+  char stamp[64];
+  strftime(stamp, sizeof(stamp), "%A %d %B %Y, %H:%M",
+           localtime_r(&now, &local));
+  context << "\n[Now: " << stamp << ".]";
   BString system = MoeSystemTools::Status(false);
   if (system.Length() > 0)
     context << "\n[" << system << ".]";
@@ -712,14 +746,16 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   BString body("{\"systemInstruction\":{\"parts\":[{\"text\":\"");
   BString prompt = _Prompt(kVoicePrompt);
   if (fActions != "no")
-    prompt << MoeSystemTools::kSimplePrompt;
+    prompt << MoeSystemTools::kSimplePrompt << kThenNote;
+  BString fields(kAnswerFields);
+  fields << kThenField;
   body << MoeJsonHelper::Escape(prompt.String())
        << "\"}]},\"contents\":"
        << _Contents(current)
        << ",\"generationConfig\":{\"maxOutputTokens\":2048,"
           "\"responseMimeType\":\"application/json\","
           "\"responseJsonSchema\":"
-       << _Schema(kAnswerFields, kAnswerRequired) << ","
+       << _Schema(fields.String(), kAnswerRequired) << ","
           "\"thinkingConfig\":{\"thinkingLevel\":\"LOW\"}}}";
   question.parts = "";
   current.clear();
@@ -774,7 +810,8 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
       try {
         lastSent = system_time();
         asked.push_back(Asked{candidate,
-                              _Send(candidate.String(), body, fWait),
+                              _Send(candidate.String(),
+                                    _ThinkingFor(candidate, body), fWait),
                               lastSent});
         if (asked.size() > 1)
           moe_log("gemini", "%s is slow: asking %s too",
@@ -822,8 +859,9 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
       } else if (code == 429) {
         fUsedUp.Add(model);                        // used up for today
         _SaveUsedUp();
-      } else if (code == kTimedOut || code == 0 || code >= 500) {
-        _Pause(model);                             // overloaded or slow
+      } else if (code == kTimedOut || code == 0 || code >= 500
+                 || code == 404) {
+        _Pause(model);                             // overloaded, slow, gone
       } else {
         done = true;                               // a real error
       }
@@ -925,20 +963,27 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
     fHistory.erase(fHistory.begin());
 
   _QuickActionFirst(answer);
+  // Several actions: done first, the answer may have to ask for a yes
+  bool chain = !fThen.empty();
+  if (chain)
+    _RunChain(answer);
   _Reply(replyTo, answer, heard);
-  _RunAction();
 
+  // A single action is done while the voice is made
   bigtime_t ttsStart = system_time();
-  _Speak(answer, replyTo);
+  _Speak(answer, replyTo, !chain);
   moe_log("gemini", "voice ready after %.1f s more", _Seconds(ttsStart));
 }
 
 
 void
-MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
+MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo,
+                        bool runAction)
 {
   BMessage audio(MOE_VOICE_AUDIO);
   if (text.Length() == 0) {
+    if (runAction)
+      _RunAction();
     replyTo.SendMessage(&audio);
     return;
   }
@@ -964,7 +1009,30 @@ MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
       continue;
     tried = true;
     bigtime_t start = system_time();
-    response = _Post(model.String(), body, &status, 15000000);
+    const bigtime_t timeout = 15000000;
+    status = 0;
+    response = "";
+    try {
+      BHttpResult result = _Send(model.String(), body, timeout);
+      // The action is done while the server makes the voice
+      if (runAction) {
+        _RunAction();
+        runAction = false;
+      }
+      while (!result.HasBody()) {
+        if (atomic_get(&sCancel) != 0
+            || system_time() - start > timeout) {
+          fHttpSession->Cancel(result);
+          status = kTimedOut;
+          break;
+        }
+        snooze(50000);
+      }
+      if (status != kTimedOut)
+        response = _Collect(result, model.String(), &status);
+    } catch (...) {
+      moe_log("tts", "request to %s failed (network)", model.String());
+    }
     moe_log("tts", "%s: HTTP %" B_PRId32 " in %.1f s", model.String(),
             status, (system_time() - start) / 1000000.0);
     if (status == 200)
@@ -972,12 +1040,15 @@ MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
     if (status == 429) {
       fUsedUp.Add(model);
       _SaveUsedUp();
-    } else if (status == kTimedOut || status == 0 || status >= 500) {
+    } else if (status == kTimedOut || status == 0 || status >= 500
+               || status == 404) {
       _Pause(model);
     } else {
       break;
     }
   }
+  if (runAction)
+    _RunAction();             // no voice was asked for
   // Every voice used up for today: say so, not "no connection"
   if (!tried && fUsedUp.HasString(kTtsModels[0]))
     status = 429;
@@ -1763,6 +1834,37 @@ _MoreSteps(const BString& json)
 }
 
 
+// The application and window in front
+BString
+MoeGeminiClient::_ActiveWindow(void)
+{
+  BString window;
+  MoeActiveWindowWatcher* watcher = MoeActiveWindowWatcher::Watcher();
+  watcher->Lock();
+  if (watcher->IsActive())
+    window << watcher->CurrentApp() << "\n" << watcher->CurrentWin();
+  watcher->Unlock();
+  return window;
+}
+
+
+// Until another window comes to the front, and a moment for it to be
+// drawn; at most for the time given
+void
+MoeGeminiClient::_WaitForWindow(const BString& before, bigtime_t most)
+{
+  bigtime_t start = system_time();
+  while (system_time() - start < most && atomic_get(&sCancel) == 0) {
+    snooze(100000);
+    if (_ActiveWindow() != before) {
+      snooze(300000);
+      moe_log("steps", "new window after %.1f s", _Seconds(start));
+      return;
+    }
+  }
+}
+
+
 // Runs the action of the step before, reads the screen again and asks
 // the model for the next one, until the task is done. The request has
 // only the screen as it is now: the old ones would cost thousands of
@@ -1789,9 +1891,10 @@ MoeGeminiClient::_Steps(BMessenger replyTo, BString& answer)
     what << " " << fToRun.target;
     if (fToRun.label.Length() > 0)
       what << " (" << fToRun.label << ")";
+    BString before = _ActiveWindow();
     bool done = _RunAction();
     // What the action opens or changes needs a moment to show
-    snooze(what.StartsWith("open_app") ? 2500000 : 700000);
+    _WaitForWindow(before, what.StartsWith("open_app") ? 4000000 : 700000);
     if (atomic_get(&sCancel) != 0)
       break;
     fStepDone << fStepCount << ". " << what
@@ -2389,6 +2492,7 @@ MoeGeminiClient::_TakeAction(const BString& json, const BString& heard,
     }
   }
   action.confirmed = false;
+  fThen.clear();
 
   // The answer to "may I?"
   if (fPending.action.Length() > 0) {
@@ -2424,6 +2528,7 @@ MoeGeminiClient::_TakeAction(const BString& json, const BString& heard,
     if (action.action == "type" || action.action == "append")
       fTyped = action.target;
     fToRun = action;
+    _QueueThen(json);
   } else if (fActions == "no") {
     moe_log("action", "%s not done: actions are off",
             action.action.String());
@@ -2434,6 +2539,69 @@ MoeGeminiClient::_TakeAction(const BString& json, const BString& heard,
             action.action.String());
     answer << " " << B_TRANSLATE("May I use the mouse and keyboard for "
       "you from now on? I will ask only this once: say yes or no.");
+  }
+}
+
+
+// The typing and keys the model put after the action
+void
+MoeGeminiClient::_QueueThen(const BString& json)
+{
+  BStringList steps;
+  MoeJsonHelper::SplitObjects(_Member(json, "then"), steps);
+  for (int32 i = 0; i < steps.CountStrings() && i < kMaxThen; i++) {
+    Action step;
+    step.action = _MemberString(steps.StringAt(i), "action");
+    step.action.Trim();
+    step.target = _MemberString(steps.StringAt(i), "target");
+    step.confirmed = false;
+    step.hasPoint = false;
+    step.x = step.y = step.width = step.height = 0;
+    if (step.action != "type" && step.action != "append"
+        && step.action != "key") {
+      moe_log("action", "then %s: not allowed, the rest dropped",
+              step.action.String());
+      break;
+    }
+    fThen.push_back(step);
+  }
+  if (!fThen.empty())
+    moe_log("action", "%d more after it", (int)fThen.size());
+}
+
+
+// Runs the action and what comes after it, before the answer is given:
+// a step that cannot be undone stops there and waits for a yes, which
+// the answer asks for; a step that fails stops the rest
+void
+MoeGeminiClient::_RunChain(BString& answer)
+{
+  std::vector<Action> steps;
+  steps.swap(fThen);
+  // A quick action may have been done already, before the answer
+  if (fToRun.action.Length() > 0 && !_RunAction()) {
+    answer = B_TRANSLATE("Sorry, I could not do that.");
+    return;
+  }
+  for (size_t i = 0; i < steps.size(); i++) {
+    if (atomic_get(&sCancel) != 0)
+      return;
+    snooze(300000);         // the click before moves the focus
+    BString ask = _ConfirmQuestion(steps[i]);
+    if (ask.Length() > 0) {
+      moe_log("action", "then %s %s waits for a spoken yes",
+              steps[i].action.String(), steps[i].target.String());
+      fConfirm = steps[i];
+      answer << " " << ask;
+      return;
+    }
+    if (steps[i].action == "type" || steps[i].action == "append")
+      fTyped = steps[i].target;
+    fToRun = steps[i];
+    if (!_RunAction()) {
+      answer = B_TRANSLATE("Sorry, I could not do that.");
+      return;
+    }
   }
 }
 
