@@ -150,6 +150,20 @@ private:
   BString           fStepUrl;
   int32             fStepCount;
   BString _ConfirmQuestion(const Action& action);
+  // Dictation: what the user says is typed where the cursor is
+  bool              fDictating;
+  bigtime_t         fDictatedAt;   // the last words typed, or the start
+  bool              fDictatedLine; // the last ended a line: no space
+  bool              fListenAgain;  // after this answer, listen at once
+  bool              fContinued;    // this ask goes on dictating
+  bool    _Dictation(const BString& heard, BString& answer);
+  void    _DictateGemini(const void* pcm, size_t size, BMessenger replyTo);
+  void    _Reply(BMessenger replyTo, const BString& text,
+                 const BString& heard);
+  void    _SpeakLocal(const BString& text, BMessenger replyTo);
+  void    _SayAloud(const BString& text, BMessenger replyTo);
+  void    _QuickActionFirst(BString& answer);
+  bool    _TypeDictated(BString& answer);
   // Questions so far, each a list of turns
   std::vector<std::vector<Turn> > fHistory;
 };

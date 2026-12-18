@@ -9,6 +9,7 @@
 //  (at your option) any later version.
 //
 
+#include <Roster.h>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -72,6 +73,16 @@ static const size_t kMaxQuestions = 6;
 // (voice_wait, in seconds, in the settings)
 static const int32 kDefaultWaitSeconds = 12;
 static const int32 kTimedOut = -1;
+
+
+// Dictation ends by itself after this long without words
+static const bigtime_t kDictationPause = 3 * 60 * 1000000LL;
+
+static const char* kDictationPrompt =
+  "Write down exactly what the user says, in their language, with "
+  "punctuation, in \"heard\". Do not answer it, do not translate it, "
+  "do not add anything. If nothing is said, heard is empty.";
+
 
 static const char* kVoicePrompt =
   "You are Moe, a cute and friendly desktop mascot living on Haiku OS "
@@ -293,7 +304,12 @@ MoeGeminiClient::MoeGeminiClient(void)
     fHttpSession(new BHttpSession()),
     fGuide(new MoeGuideTools()),
     fModelIndex(0),
-    fWait(kDefaultWaitSeconds * 1000000LL)
+    fWait(kDefaultWaitSeconds * 1000000LL),
+    fDictating(false),
+    fDictatedAt(0),
+    fDictatedLine(true),
+    fListenAgain(false),
+    fContinued(false)
 {
   fStepCount = 0;
 }
@@ -366,6 +382,13 @@ MoeGeminiClient::MessageReceived(BMessage* msg)
       if (msg->FindData("pcm", B_RAW_TYPE, &pcm, &size) != B_OK
           || msg->FindMessenger("reply_to", &replyTo) != B_OK)
         break;
+      // Dictation goes on only while Moe listens again by herself: a
+      // click or the wake word in between is a new question
+      fContinued = msg->GetBool("continued", false);
+      if (fDictating && !fContinued) {
+        moe_log("dictate", "over: a new question");
+        fDictating = false;
+      }
       _Ask(pcm, size, replyTo);
       break;
     }
@@ -382,12 +405,25 @@ MoeGeminiClient::MessageReceived(BMessage* msg)
       _Warm();
       break;
 
+    case MOE_VOICE_SAY:
+    {
+      // A reminder that is due: said like an answer
+      atomic_set(&sCancel, 0);
+      const char* text;
+      BMessenger replyTo;
+      if (msg->FindString("text", &text) == B_OK
+          && msg->FindMessenger("reply_to", &replyTo) == B_OK)
+        _SayAloud(text, replyTo);
+      break;
+    }
+
     case MOE_CHAT_CLEAR:
       fHistory.clear();
       fLocalHistory.clear();
       fPending.action = "";
       fConfirm.action = "";
       fStepTask = "";
+      fDictating = false;
       break;
 
     default:
@@ -558,6 +594,14 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
       "Settings, Assistant"));
     return;
   }
+  if (fDictating && system_time() - fDictatedAt > kDictationPause) {
+    moe_log("dictate", "over: nothing for a while");
+    fDictating = false;
+  }
+  if (fDictating) {
+    _DictateGemini(pcm, size, replyTo);
+    return;
+  }
 
   // What the user is looking at
   BString context;
@@ -569,6 +613,9 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
             << " (window: " << watcher->CurrentWin() << ")]";
   }
   watcher->Unlock();
+  BString system = MoeSystemTools::Status(false);
+  if (system.Length() > 0)
+    context << "\n[" << system << ".]";
 
   // One request: the voice and the screen together, and one answer
   // with what to say and where to point
@@ -622,7 +669,10 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   current.push_back(question);
 
   BString body("{\"systemInstruction\":{\"parts\":[{\"text\":\"");
-  body << MoeJsonHelper::Escape(_Prompt(kVoicePrompt).String())
+  BString prompt = _Prompt(kVoicePrompt);
+  if (fActions != "no")
+    prompt << MoeSystemTools::kSimplePrompt;
+  body << MoeJsonHelper::Escape(prompt.String())
        << "\"}]},\"contents\":"
        << _Contents(current)
        << ",\"generationConfig\":{\"maxOutputTokens\":2048,"
@@ -759,10 +809,8 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   while (fHistory.size() > kMaxQuestions)
     fHistory.erase(fHistory.begin());
 
-  BMessage reply(MOE_VOICE_REPLY);
-  reply.AddString("text", answer);
-  reply.AddString("heard", heard);
-  replyTo.SendMessage(&reply);
+  _QuickActionFirst(answer);
+  _Reply(replyTo, answer, heard);
   _RunAction();
 
   bigtime_t ttsStart = system_time();
@@ -831,7 +879,12 @@ MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
     if (mime.Length() == 0)
       mime = MoeJsonHelper::FindString(
         BString(response.String() + close, 200), "mimeType");
-    if (mime.StartsWith("audio/L16") || mime.StartsWith("audio/pcm")) {
+    // Some models write "audio/L16", others "audio/l16"; anything that
+    // is not a WAV already is taken as raw samples
+    mime.ToLower();
+    if (mime.StartsWith("audio/l16") || mime.StartsWith("audio/pcm")
+        || data.BufferLength() < 4
+        || memcmp(data.Buffer(), "RIFF", 4) != 0) {
       // Raw samples: wrap them in a WAV header
       uint32 rate = 24000;
       int32 r = mime.FindFirst("rate=");
@@ -1471,6 +1524,9 @@ MoeGeminiClient::_LocalContext(void)
             << " (window: " << watcher->CurrentWin() << ")]\n";
   }
   watcher->Unlock();
+  BString status = MoeSystemTools::Status();
+  if (status.Length() > 0)
+    context << "[" << status << ".]\n";
   BString language = _SystemLanguage();
   if (language.Length() > 0)
     context << "[Answer in " << language << ".]\n";
@@ -1649,6 +1705,8 @@ MoeGeminiClient::_LocalAnswer(const BString& heard, const BString& llmUrl,
     }
     shot = "";
     BString prompt = _Prompt(kLocalPrompt);
+    if (fActions != "no")
+      prompt << MoeSystemTools::kSimplePrompt;
     prompt << kLookNote;
     BString messages("[{\"role\":\"system\",\"content\":\"");
     messages << MoeJsonHelper::Escape(prompt.String()) << "\"}" << history
@@ -1794,6 +1852,18 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
   }
 
   BString answer;
+  if (_Dictation(heard, answer)) {
+    bool typing = _TypeDictated(answer);
+    _Reply(replyTo, answer, heard);
+    _RunAction();
+    if (typing) {
+      BMessage audio(MOE_VOICE_AUDIO);      // the words typed: no voice
+      replyTo.SendMessage(&audio);
+    } else {
+      _SpeakLocal(answer, replyTo);
+    }
+    return;
+  }
   if (_AnswerConfirm(heard, answer)) {
     if (fToRun.action.Length() > 0 && fStepTask.Length() > 0)
       _Steps(replyTo, answer);      // a yes: the task goes on
@@ -1802,7 +1872,6 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
   } else if (!_LocalAnswer(heard, llmUrl, llmModel, replyTo, answer)) {
     return;
   }
-  int32 status = 0;
   moe_log("local", "answer after %.1f s: %s", _Seconds(start),
           answer.String());
 
@@ -1811,13 +1880,21 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
   while (fLocalHistory.size() > kMaxQuestions * 2)
     fLocalHistory.erase(fLocalHistory.begin(), fLocalHistory.begin() + 2);
 
-  BMessage reply(MOE_VOICE_REPLY);
-  reply.AddString("text", answer);
-  reply.AddString("heard", heard);
-  replyTo.SendMessage(&reply);
+  _QuickActionFirst(answer);
+  _Reply(replyTo, answer, heard);
   _RunAction();
+  _SpeakLocal(answer, replyTo);
+}
 
-  // 4. Text to speech (OpenAI /audio/speech): a WAV
+
+// 4. Text to speech (OpenAI /audio/speech): a WAV, or no audio when
+// there is no server for it
+void
+MoeGeminiClient::_SpeakLocal(const BString& answer, BMessenger replyTo)
+{
+  BString ttsUrl = _ReadSetting("local_tts_url").Trim();
+  BString ttsVoice = _ReadSetting("local_tts_voice").Trim();
+  int32 status = 0;
   BMessage audio(MOE_VOICE_AUDIO);
   if (ttsUrl.Length() > 0 && atomic_get(&sCancel) == 0) {
     BString body("{\"model\":\"tts-1\",\"input\":\"");
@@ -1977,8 +2054,11 @@ MoeGeminiClient::_Prompt(const char* base)
 BString
 MoeGeminiClient::_Schema(const char* fields, const char* required)
 {
+  BString actions(MoeGuideTools::kActionsSchemaFields);
+  actions.Replace("\"scroll_down\"]", BString("\"scroll_down\"")
+                  << MoeSystemTools::kSimpleNames << "]", 1);
   BString schema("{\"type\":\"object\",\"properties\":{");
-  schema << MoeGuideTools::kActionsSchemaFields << fields
+  schema << actions << fields
          << "},\"required\":[" << required << ",\"action\"]}";
   return schema;
 }
@@ -2156,7 +2236,13 @@ MoeGeminiClient::_RunAction(void)
   bigtime_t start = system_time();
   fResult = "";
   bool done;
-  if (MoeSystemTools::IsTool(action.action)) {
+  if (action.action == "dictate") {
+    fDictating = true;
+    fDictatedAt = system_time();
+    fDictatedLine = true;
+    moe_log("dictate", "started");
+    done = true;
+  } else if (MoeSystemTools::IsTool(action.action)) {
     done = MoeSystemTools::Run(action.action, action.target, fResult);
   } else {
     done = fGuide->Act(action.action, action.target, action.hasPoint,
@@ -2283,4 +2369,252 @@ void
 MoeGeminiClient::Cancel(void)
 {
   atomic_set(&sCancel, 1);
+}
+
+
+// The answer, and whether to listen again at once after it: while the
+// user dictates
+void
+MoeGeminiClient::_Reply(BMessenger replyTo, const BString& text,
+                        const BString& heard)
+{
+  BMessage reply(MOE_VOICE_REPLY);
+  reply.AddString("text", text);
+  reply.AddString("heard", heard);
+  if (fListenAgain || fToRun.action == "dictate")
+    reply.AddBool("listen_again", true);
+  fListenAgain = false;
+  replyTo.SendMessage(&reply);
+}
+
+
+void
+MoeGeminiClient::_SayAloud(const BString& text, BMessenger replyTo)
+{
+  _LoadSettings();
+  BMessage reply(MOE_VOICE_REPLY);
+  reply.AddString("text", text);
+  replyTo.SendMessage(&reply);
+  if (fBackend == "local")
+    _SpeakLocal(text, replyTo);
+  else if (fApiKey.Length() > 0)
+    _Speak(text, replyTo);
+  else {
+    BMessage audio(MOE_VOICE_AUDIO);
+    replyTo.SendMessage(&audio);
+  }
+}
+
+
+static bool
+_HasWord(const BString& text, const char* const* words)
+{
+  for (int i = 0; words[i] != NULL; i++) {
+    if (text.IFindFirst(words[i]) >= 0)
+      return true;
+  }
+  return false;
+}
+
+
+// The words for a new line or paragraph, as said: "a capo" -> "\n"
+static void
+_DictatedBreaks(BString& text)
+{
+  static const struct { const char* said; const char* typed; } kBreaks[] = {
+    { "nuovo paragrafo", "\n\n" }, { "new paragraph", "\n\n" },
+    { "punto a capo", ".\n" }, { "a capo", "\n" }, { "nuova riga", "\n" },
+    { "new line", "\n" }, { NULL, NULL } };
+  for (int i = 0; kBreaks[i].said != NULL; i++) {
+    int32 at;
+    while ((at = text.IFindFirst(kBreaks[i].said)) >= 0) {
+      int32 end = at + strlen(kBreaks[i].said);
+      // The punctuation the speech to text put around the words goes
+      while (at > 0 && (text[at - 1] == ' ' || text[at - 1] == ','))
+        at--;
+      while (end < text.Length() && strchr(" ,.;:!", text[end]) != NULL)
+        end++;
+      text.Remove(at, end - at);
+      text.Insert(kBreaks[i].typed, at);
+    }
+  }
+}
+
+
+// While dictating, what the user says is typed; the words for dictation
+// end it. Also starts it, without the model, when asked in so many words
+// and the actions are on.
+bool
+MoeGeminiClient::_Dictation(const BString& heard, BString& answer)
+{
+  static const char* kDictation[] = { "dettatura", "dictation", NULL };
+  static const char* kStartVerb[] = { "inizia", "avvia", "attiva",
+    "comincia", "fammi", "start", "begin", NULL };
+  static const char* kStart[] = { "dettare", "scrivi quello che dico",
+    "scrivi ciò che dico", "write what i say", NULL };
+  static const char* kStop[] = { "stop", "basta", "fine", "finito",
+    "termina", NULL };
+  if (fDictating && system_time() - fDictatedAt > kDictationPause) {
+    moe_log("dictate", "over: nothing for a while");
+    fDictating = false;
+  }
+  if (!fDictating) {
+    // "start dictation", not "what is dictation?"
+    bool asked = _HasWord(heard, kStart)
+      || (_HasWord(heard, kDictation) && _HasWord(heard, kStartVerb));
+    if (fActions != "yes" || !asked || heard.CountChars() > 60)
+      return false;
+    fToRun.action = "dictate";
+    fToRun.target = "";
+    fToRun.hasPoint = false;
+    fToRun.confirmed = false;
+    fToRun.label = "";
+    answer = B_TRANSLATE("Dictation: speak and I will write. Say \"stop "
+                         "dictation\" when you are done.");
+    return true;
+  }
+  // The words for dictation, or a short stop: "basta", "stop."
+  if (_HasWord(heard, kDictation) || fActions != "yes"
+      || (heard.CountChars() <= 12 && _HasWord(heard, kStop))) {
+    fDictating = false;
+    moe_log("dictate", "stopped");
+    answer = B_TRANSLATE("Dictation finished.");
+    return true;
+  }
+  BString text(heard);
+  text.Trim();
+  _DictatedBreaks(text);
+  // In the Terminal a new line would run what was dictated: never
+  app_info front;
+  if (be_roster->GetActiveAppInfo(&front) == B_OK
+      && strcasecmp(front.signature, "application/x-vnd.haiku-terminal")
+         == 0) {
+    text.ReplaceAll("\n", " ");
+  }
+  if (text.Length() == 0)
+    return false;
+  if (!fDictatedLine && text[0] != '\n')
+    text.Prepend(" ");
+  fDictatedLine = text.EndsWith("\n");
+  fToRun.action = "type";
+  fToRun.target = text;
+  fToRun.hasPoint = false;
+  fToRun.confirmed = false;
+  fToRun.label = "";
+  fTyped = text;
+  fDictatedAt = system_time();
+  fListenAgain = true;
+  answer = text;
+  answer.Trim();
+  moe_log("dictate", "%d characters", (int)text.CountChars());
+  return true;
+}
+
+
+// While dictating with Gemini: only the words, no screenshot
+void
+MoeGeminiClient::_DictateGemini(const void* pcm, size_t size,
+                                BMessenger replyTo)
+{
+  BString audio;
+  {
+    BMallocIO wav;
+    moe_make_wav((const int16*)pcm, size / 2, MoeVoiceRecorder::kRate, 1,
+                 wav);
+    moe_base64_encode(wav.Buffer(), wav.BufferLength(), audio);
+  }
+  BString body("{\"systemInstruction\":{\"parts\":[{\"text\":\"");
+  body << MoeJsonHelper::Escape(kDictationPrompt)
+       << "\"}]},\"contents\":[{\"role\":\"user\",\"parts\":[{\"inlineData\":"
+          "{\"mimeType\":\"audio/wav\",\"data\":\"" << audio << "\"}}]}],"
+          "\"generationConfig\":{\"maxOutputTokens\":1024,"
+          "\"responseMimeType\":\"application/json\","
+          "\"responseJsonSchema\":{\"type\":\"object\",\"properties\":"
+          "{\"heard\":{\"type\":\"string\"}},\"required\":[\"heard\"]},"
+          "\"thinkingConfig\":{\"thinkingLevel\":\"LOW\"}}}";
+  audio = "";
+  int32 status = 0;
+  BString response;
+  for (int32 n = 0; n < fModels.CountStrings()
+       && atomic_get(&sCancel) == 0; n++) {
+    BString model = fModels.StringAt(n);
+    if (fUsedUp.HasString(model) || _IsPaused(model))
+      continue;
+    response = _Post(model.String(), body, &status, fWait);
+    moe_log("dictate", "%s: HTTP %" B_PRId32, model.String(), status);
+    if (status == 200)
+      break;
+    if (status == 429) {
+      fUsedUp.Add(model);
+      _SaveUsedUp();
+    }
+  }
+  if (status != 200) {
+    _SendError(replyTo, _ApiError(response, status).String());
+    return;
+  }
+  BStringList candidates, parts;
+  MoeJsonHelper::SplitObjects(_Member(response, "candidates"), candidates);
+  BString content = candidates.CountStrings() > 0
+    ? _Member(candidates.StringAt(0), "content") : BString();
+  MoeJsonHelper::SplitObjects(_Member(content, "parts"), parts);
+  BString json;
+  for (int32 i = 0; i < parts.CountStrings(); i++) {
+    if (_Member(parts.StringAt(i), "thought") != "true")
+      json << _MemberString(parts.StringAt(i), "text");
+  }
+  BString heard = _MemberString(json, "heard");
+  heard.Trim();
+  BString answer;
+  if (heard.Length() == 0 || !_Dictation(heard, answer)) {
+    _SendError(replyTo, B_TRANSLATE("I didn't hear anything."));
+    return;
+  }
+  bool typing = _TypeDictated(answer);
+  _Reply(replyTo, answer, heard);
+  _RunAction();
+  if (typing) {
+    BMessage silent(MOE_VOICE_AUDIO);
+    replyTo.SendMessage(&silent);
+  } else {
+    _Speak(answer, replyTo);
+  }
+}
+
+
+// Volume, copy and reminders take no time: done before the answer, so
+// that it does not say "done" when they failed
+void
+MoeGeminiClient::_QuickActionFirst(BString& answer)
+{
+  BString action(fToRun.action);
+  if (!MoeSystemTools::IsTool(action) || MoeSystemTools::GivesResult(action)
+      || action == "open")
+    return;
+  if (_RunAction())
+    return;
+  if (action == "remind") {
+    answer = B_TRANSLATE("Sorry, I did not understand when. Say for "
+                         "example \"in 20 minutes\" or \"at 15:30\".");
+  } else if (action == "forget") {
+    answer = B_TRANSLATE("I found no reminder like that.");
+  } else {
+    answer = B_TRANSLATE("Sorry, I could not do that.");
+  }
+}
+
+
+// Types the dictated words before the answer is shown: when they could
+// not be typed, the answer says so and the dictation stops
+bool
+MoeGeminiClient::_TypeDictated(BString& answer)
+{
+  if (fToRun.action != "type")
+    return false;
+  if (_RunAction())
+    return true;
+  fDictating = false;
+  fListenAgain = false;
+  answer = B_TRANSLATE("I could not type it: dictation stopped.");
+  return false;
 }

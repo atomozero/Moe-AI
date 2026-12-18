@@ -13,14 +13,20 @@
 
 namespace MoeSystemTools {
 
-// "find", "open", "list", "read", "info", "run"
+// "find", "open", "list", "read", "info", "run", "volume", "copy",
+// "clipboard", "remind", "reminders", "forget" ("dictate" is the client's)
 bool IsTool(const BString& action);
-// Whether its result is for the model to answer with: all but "open"
+// Whether its result is for the model to answer with: what reads or
+// asks something, not what only does it
 bool GivesResult(const BString& action);
 // Commands, and opening a program, change things: they wait for a yes
 bool NeedsYes(const BString& action, const BString& target);
 // Does it; result gets what came of it, for the model
 bool Run(const BString& action, const BString& target, BString& result);
+
+// Battery, Wi-Fi and reminders in a few words, for the model's context
+// (the name of the Wi-Fi network only when withNames)
+BString Status(bool withNames = true);
 
 // A folder's items, as "list" gives them, without a line in the log
 bool List(const char* path, BString& result);
@@ -29,6 +35,10 @@ bool List(const char* path, BString& result);
 extern const char* kSchemaNames;
 // What each does, for the prompt
 extern const char* kPrompt;
+// The actions that give nothing back (volume, copy, remind, forget,
+// dictate): for a model that does not take steps
+extern const char* kSimpleNames;
+extern const char* kSimplePrompt;
 
 }
 

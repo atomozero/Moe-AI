@@ -70,6 +70,13 @@ private:
   bool              fWakeOn;
   bool              fWakePending;  // heard, the toggle is on its way
   bool              fFromWake;     // listening after the wake word
+  bool              fListenAgain;  // dictating: listen after this answer
+  bool              fContinued;    // this listening goes on dictating
+  BString           fReminder;     // being said, put back if stopped
+  void              _PutBackReminder(void);
+  BMessageRunner*   fReminderTimer;
+  void              _CheckReminders(void);
+  void              _AfterAnswer(void);
   status_t          fWakeError;
   BMessenger        fRecordTo;
   // Receives the answers to the question asked last; replaced or

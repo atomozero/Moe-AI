@@ -116,6 +116,11 @@ enum
   // "text" and "ok"
   MOE_LOCAL_TEST                  = 'Mltt',
   MOE_LOCAL_WARM                  = 'Mlwm',
+  // Voice controller -> voice client: say "text" aloud ("reply_to" gets
+  // MOE_VOICE_REPLY and MOE_VOICE_AUDIO, as for a question)
+  MOE_VOICE_SAY                   = 'Mvsy',
+  // Voice controller, every few seconds: is a reminder due?
+  MOE_REMINDER_CHECK              = 'Mrck',
   // Wake word: a burst of speech from the listener ("pcm"); settings
   // changed; recording started or stopped ("start", "reply_to"); one
   // recording's "features" for the record window; recordings saved

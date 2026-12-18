@@ -4,6 +4,7 @@
 
 #include "MoeSystemTools.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstring>
@@ -23,14 +24,42 @@
 #include <Volume.h>
 #include <VolumeRoster.h>
 #include <fs_info.h>
+#include <Clipboard.h>
+#include <NetworkDevice.h>
+#include <NetworkInterface.h>
+#include <NetworkRoster.h>
+#include <fcntl.h>
 #include <vector>
 #include "MoeDebugLog.h"
+#include "MoeReminders.h"
+#include "power_managment.h"
 
 
 namespace MoeSystemTools {
 
 const char* kSchemaNames =
-  ",\"find\",\"open\",\"list\",\"read\",\"info\",\"run\"";
+  ",\"find\",\"open\",\"list\",\"read\",\"info\",\"run\",\"volume\","
+  "\"copy\",\"clipboard\",\"remind\",\"reminders\",\"forget\","
+  "\"dictate\"";
+
+const char* kSimpleNames =
+  ",\"volume\",\"copy\",\"remind\",\"forget\",\"dictate\"";
+
+// The actions that need no answer back, for every model
+#define SIMPLE_ACTIONS \
+  "\"volume\": target is up, down, mute, unmute or a percent (\"40\"). " \
+  "\"copy\": target is text to put on the clipboard; then the key " \
+  "alt+v pastes it. \"remind\": a reminder or a timer, said aloud when " \
+  "it is due; target is when, a bar and what: minutes from now " \
+  "(\"20|take the medicine\", \"90s|\" for a timer of 90 seconds, " \
+  "\"2h|...\") or a time of day (\"15:30|call Anna\"). \"forget\": " \
+  "removes a reminder; target is its number, part of its text, or all. " \
+  "\"dictate\": the user wants to write by voice: from now on what " \
+  "they say is typed where the cursor is, until they say stop " \
+  "dictation. "
+
+const char* kSimplePrompt =
+  " Besides the screen you can also do these: " SIMPLE_ACTIONS;
 
 const char* kPrompt =
   " You can also work with files and the system; the result comes back "
@@ -42,6 +71,8 @@ const char* kPrompt =
   "for the home folder). \"read\": target is the path of a text file. "
   "\"info\": the date, the time, free disk and memory. \"run\": target is "
   "a shell command and you get its output; the user is asked first. "
+  "\"clipboard\": what is on the clipboard. \"reminders\": the "
+  "reminders and timers set, numbered. " SIMPLE_ACTIONS
   "Paths start with /boot/home for the user's files (Desktop is "
   "/boot/home/Desktop).";
 
@@ -56,14 +87,18 @@ bool
 IsTool(const BString& action)
 {
   return action == "find" || action == "open" || action == "list"
-    || action == "read" || action == "info" || action == "run";
+    || action == "read" || action == "info" || action == "run"
+    || action == "volume" || action == "copy" || action == "clipboard"
+    || action == "remind" || action == "reminders" || action == "forget";
 }
 
 
 bool
 GivesResult(const BString& action)
 {
-  return IsTool(action) && action != "open";
+  return action == "find" || action == "list" || action == "read"
+    || action == "info" || action == "run" || action == "clipboard"
+    || action == "reminders";
 }
 
 
@@ -348,13 +383,112 @@ _Read(const BString& target, BString& result)
 }
 
 
+// The charge of the battery, from the first power device that is one
+static BString
+_Battery(void)
+{
+  BDirectory power("/dev/power");
+  BEntry entry;
+  while (power.GetNextEntry(&entry) == B_OK) {
+    BPath path;
+    if (entry.GetPath(&path) != B_OK)
+      continue;
+    path.Append("0");
+    int fd = open(path.Path(), O_RDONLY);
+    if (fd < 0)
+      continue;
+    uint32 magic = 0;
+    acpi_battery_info info;
+    acpi_extended_battery_info extended;
+    BString text;
+    if (ioctl(fd, IDENTIFY_DEVICE, &magic, sizeof(magic)) == 0
+        && magic == kMagicACPIBatteryID
+        && ioctl(fd, GET_BATTERY_INFO, &info, sizeof(info)) == 0
+        && ioctl(fd, GET_EXTENDED_BATTERY_INFO, &extended,
+                 sizeof(extended)) == 0) {
+      uint32 full = extended.last_full_charge > 0
+        && extended.last_full_charge != (uint32)-1
+        ? extended.last_full_charge : extended.design_capacity;
+      if (full > 0 && full != (uint32)-1 && info.capacity != (uint32)-1) {
+        int percent = std::min(100, (int)(info.capacity * 100.0 / full
+                                          + 0.5));
+        text.SetToFormat("Battery %d%%", percent);
+        if ((info.state & BATTERY_CHARGING) != 0)
+          text << ", charging";
+        else if ((info.state & BATTERY_DISCHARGING) != 0)
+          text << ", on battery";
+        else
+          text << ", plugged in";
+        if ((info.state & BATTERY_CRITICAL_STATE) != 0)
+          text << ", critically low";
+      } else if (info.state == 0) {
+        text = "No battery in it";
+      }
+    }
+    close(fd);
+    if (text.Length() > 0)
+      return text;
+  }
+  return BString();
+}
+
+
+// The wireless network, if there is one
+static BString
+_Wireless(bool withName)
+{
+  BNetworkRoster& roster = BNetworkRoster::Default();
+  BNetworkInterface interface;
+  uint32 cookie = 0;
+  bool wireless = false;
+  while (roster.GetNextInterface(&cookie, interface) == B_OK) {
+    BNetworkDevice device(interface.Name());
+    if (!device.IsWireless())
+      continue;
+    wireless = true;
+    uint32 networkCookie = 0;
+    wireless_network network;
+    if (device.GetNextAssociatedNetwork(networkCookie, network) == B_OK) {
+      BString text;
+      // signal_strength is what the driver gives, not a percent on
+      // every one: left out
+      if (withName)
+        text.SetToFormat("Wi-Fi: connected to %s", network.name);
+      else
+        text = "Wi-Fi: connected";
+      return text;
+    }
+  }
+  return wireless ? BString("Wi-Fi: not connected") : BString();
+}
+
+
+BString
+Status(bool withNames)
+{
+  BString status = _Battery();
+  BString wireless = _Wireless(withNames);
+  if (wireless.Length() > 0)
+    status << (status.Length() > 0 ? "; " : "") << wireless;
+  BString reminders = MoeReminders::Summary();
+  if (reminders.Length() > 0)
+    status << (status.Length() > 0 ? "; " : "") << reminders;
+  return status;
+}
+
+
 static bool
 _Info(BString& result)
 {
   time_t now = time(NULL);
   char stamp[64];
-  strftime(stamp, sizeof(stamp), "%A %d %B %Y, %H:%M", localtime(&now));
+  struct tm local;
+  strftime(stamp, sizeof(stamp), "%A %d %B %Y, %H:%M",
+           localtime_r(&now, &local));
   result << "Now: " << stamp << ".";
+  BString status = Status();
+  if (status.Length() > 0)
+    result << " " << status << ".";
   bigtime_t up = system_time() / 1000000;
   result << " Up for " << (int)(up / 3600) << " h " << (int)(up / 60 % 60)
          << " min.";
@@ -442,6 +576,138 @@ _Command(const BString& target, BString& result)
 }
 
 
+// The system volume, in dB, from setvolume: "Current volume: -36 (min =
+// -60, max = 18)"
+static bool
+_ReadVolume(BString command, double* volume, double* low, double* high)
+{
+  command << " 2>&1";
+  FILE* pipe = popen(command.String(), "r");
+  if (pipe == NULL)
+    return false;
+  char line[256] = "";
+  bool found = false;
+  while (fgets(line, sizeof(line), pipe) != NULL) {
+    float v, l, h;
+    if (sscanf(line, "Current volume: %f (min = %f, max = %f)", &v, &l, &h)
+        == 3) {
+      *volume = v;
+      *low = l;
+      *high = h;
+      found = true;
+    }
+  }
+  pclose(pipe);
+  return found;
+}
+
+
+static int
+_Percent(double volume, double low, double high)
+{
+  return high > low ? (int)((volume - low) * 100 / (high - low) + 0.5) : 0;
+}
+
+
+static bool
+_Volume(const BString& target, BString& result)
+{
+  BString what(target);
+  what.Trim();
+  what.ToLower();
+  what.RemoveAll("%");
+  double volume, low, high;
+  if (!_ReadVolume("setvolume", &volume, &low, &high)) {
+    result = "The volume cannot be read.";
+    return false;
+  }
+  BString command("setvolume ");
+  if (what == "mute" || what == "off" || what == "muto")
+    command << "-m";
+  else if (what == "unmute" || what == "on")
+    command << "-u";
+  else if (what == "up" || what == "su" || what == "louder")
+    command << "-u; setvolume -i 6";
+  else if (what == "down" || what == "giu" || what == "quieter")
+    command << "-d 6";
+  else if (what.Length() > 0 && isdigit((unsigned char)what[0])) {
+    int percent = std::max(0, std::min(100, atoi(what.String())));
+    BString number;
+    number.SetToFormat("-u; setvolume %.0f", low + (high - low) * percent
+                                              / 100.0);
+    command << number;
+  } else {
+    result.SetToFormat("\"%s\": say up, down, mute, unmute or a percent.",
+                       target.String());
+    return false;
+  }
+  if (system(command.Append(" > /dev/null 2>&1").String()) != 0
+      || !_ReadVolume("setvolume", &volume, &low, &high)) {
+    result = "The volume could not be set.";
+    return false;
+  }
+  if (what == "mute" || what == "off" || what == "muto")
+    result.SetToFormat("Muted (the volume stays at %d%%).",
+                       _Percent(volume, low, high));
+  else
+    result.SetToFormat("Volume %d%%.", _Percent(volume, low, high));
+  return true;
+}
+
+
+static bool
+_Clipboard(BString& result)
+{
+  if (be_clipboard == NULL || !be_clipboard->Lock()) {
+    result = "The clipboard cannot be read.";
+    return false;
+  }
+  const char* text = NULL;
+  ssize_t size = 0;
+  BMessage* data = be_clipboard->Data();
+  if (data != NULL)
+    data->FindData("text/plain", B_MIME_TYPE, (const void**)&text, &size);
+  if (text != NULL && size > 0) {
+    result.SetToFormat("The clipboard holds %ld bytes of text:\n",
+                       (long)size);
+    result << _Utf8(text, size, kMaxRead);
+  } else {
+    result = "The clipboard holds no text.";
+  }
+  be_clipboard->Unlock();
+  return true;
+}
+
+
+static bool
+_Copy(const BString& target, BString& result)
+{
+  if (target.Length() == 0) {
+    result = "No text to copy.";
+    return false;
+  }
+  if (be_clipboard == NULL || !be_clipboard->Lock()) {
+    result = "The clipboard cannot be used.";
+    return false;
+  }
+  be_clipboard->Clear();
+  BMessage* data = be_clipboard->Data();
+  status_t status = data != NULL
+    ? data->AddData("text/plain", B_MIME_TYPE, target.String(),
+                    target.Length())
+    : B_ERROR;
+  if (status == B_OK)
+    status = be_clipboard->Commit();
+  be_clipboard->Unlock();
+  if (status != B_OK) {
+    result = "The text could not be copied.";
+    return false;
+  }
+  result.SetToFormat("Copied %d characters.", (int)target.CountChars());
+  return true;
+}
+
+
 bool
 List(const char* path, BString& result)
 {
@@ -466,6 +732,18 @@ Run(const BString& action, const BString& target, BString& result)
     done = _Info(result);
   else if (action == "run")
     done = _Command(target, result);
+  else if (action == "volume")
+    done = _Volume(target, result);
+  else if (action == "clipboard")
+    done = _Clipboard(result);
+  else if (action == "copy")
+    done = _Copy(target, result);
+  else if (action == "remind")
+    done = MoeReminders::Add(target, result);
+  else if (action == "reminders")
+    done = MoeReminders::List(result);
+  else if (action == "forget")
+    done = MoeReminders::Forget(target, result);
   BString shown(result);
   if (shown.CountChars() > 200)
     shown.TruncateChars(200) << "\xe2\x80\xa6";

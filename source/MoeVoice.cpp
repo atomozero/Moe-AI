@@ -25,6 +25,7 @@
 #include "MoeGeminiClient.h"
 #include "MoeVoice.h"
 #include "MoeWake.h"
+#include "MoeReminders.h"
 
 #undef B_TRANSLATION_CONTEXT
 #define B_TRANSLATION_CONTEXT "Voice"
@@ -237,15 +238,22 @@ MoeVoiceController::MoeVoiceController(void)
     fWakeOn(false),
     fWakePending(false),
     fFromWake(false),
+    fListenAgain(false),
+    fContinued(false),
+    fReminderTimer(NULL),
     fWakeError(B_OK),
     fAsk(NULL)
 {
+  BMessage check(MOE_REMINDER_CHECK);
+  fReminderTimer = new BMessageRunner(BMessenger(this), &check,
+                                      10 * 1000000LL);
 }
 
 
 MoeVoiceController::~MoeVoiceController(void)
 {
   delete fHideTimer;
+  delete fReminderTimer;
   delete fWake;
   delete fRecorder;
   delete fPlayer;
@@ -407,6 +415,9 @@ MoeVoiceController::_Heard(void)
   fAsk = new MoeAskHandler();
   AddHandler(fAsk);
   BMessage ask(MOE_VOICE_ASK);
+  // Only words heard right after dictated ones are dictated too
+  ask.AddBool("continued", fContinued);
+  fContinued = false;
   ask.AddData("pcm", B_RAW_TYPE, pcm.Buffer(), pcm.BufferLength());
   ask.AddMessenger("reply_to", BMessenger(fAsk));
   MoeGeminiClient::Client()->PostMessage(&ask);
@@ -503,6 +514,8 @@ MoeVoiceController::MessageReceived(BMessage* msg)
         break;
       fState = SPEAKING;
       fAnswer = text;
+      fListenAgain = msg->GetBool("listen_again", false);
+      fReminder = "";        // on the screen: it was given
       {
         // Written down in the chat too
         BMessage transcript(*msg);
@@ -536,6 +549,7 @@ MoeVoiceController::MessageReceived(BMessage* msg)
         _HideLater(std::max((bigtime_t)5000000,
                             (bigtime_t)fAnswer.CountChars() * 70000));
         fState = IDLE;
+        _AfterAnswer();
       }
       break;
     }
@@ -545,7 +559,12 @@ MoeVoiceController::MessageReceived(BMessage* msg)
         moe_log("voice", "done speaking");
         _Done();
         _HideLater(4000000);
+        _AfterAnswer();
       }
+      break;
+
+    case MOE_REMINDER_CHECK:
+      _CheckReminders();
       break;
 
     case MOE_VOICE_ERROR:
@@ -555,6 +574,8 @@ MoeVoiceController::MessageReceived(BMessage* msg)
         break;
       moe_log("voice", "error: %s", error);
       fState = IDLE;
+      fListenAgain = false;
+      _PutBackReminder();
       _Say(error, true);
       _HideLater(7000000);
       break;
@@ -668,6 +689,8 @@ MoeVoiceController::_Stop(const char* why)
 {
   moe_log("voice", "stopped by the %s", why);
   MoeGeminiClient::Cancel();
+  fListenAgain = false;
+  _PutBackReminder();
   if (fAsk != NULL) {
     RemoveHandler(fAsk);
     delete fAsk;
@@ -676,4 +699,61 @@ MoeVoiceController::_Stop(const char* why)
   _Done();
   _Say(B_TRANSLATE("OK, I stopped."), true);
   _HideLater(2500000);
+}
+
+
+// While dictating, the next words are listened to as soon as the last
+// were typed, without the wake word
+void
+MoeVoiceController::_AfterAnswer(void)
+{
+  if (!fListenAgain || fState != IDLE)
+    return;
+  fListenAgain = false;
+  moe_log("voice", "listening again");
+  _Toggle(false);
+  fContinued = fState == LISTENING;
+}
+
+
+// A reminder that is due is said aloud, when Moe is not busy with
+// something else; it waits otherwise
+void
+MoeVoiceController::_CheckReminders(void)
+{
+  // Not while the wake word or a recording waits for the microphone
+  if (fState != IDLE || fWakePending || fRecordTo.IsValid())
+    return;
+  BString what;
+  if (!MoeReminders::TakeDue(time(NULL), what))
+    return;
+  fReminder = what.Length() > 0 ? what : BString("|");
+  BString text;
+  if (what.Length() > 0)
+    text.SetToFormat(B_TRANSLATE("Reminder: %s"), what.String());
+  else
+    text = B_TRANSLATE("Time's up!");
+  fState = THINKING;
+  if (fAsk != NULL) {
+    RemoveHandler(fAsk);
+    delete fAsk;
+  }
+  fAsk = new MoeAskHandler();
+  AddHandler(fAsk);
+  BMessage say(MOE_VOICE_SAY);
+  say.AddString("text", text);
+  say.AddMessenger("reply_to", BMessenger(fAsk));
+  MoeGeminiClient::Client()->PostMessage(&say);
+}
+
+
+// A reminder stopped before it was shown comes back in a minute
+void
+MoeVoiceController::_PutBackReminder(void)
+{
+  if (fReminder.Length() == 0)
+    return;
+  BString text(fReminder == "|" ? BString() : fReminder);
+  fReminder = "";
+  MoeReminders::Put(time(NULL) + 60, text);
 }

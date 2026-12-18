@@ -1,4 +1,4 @@
-1	Italian	application/x-vnd.atomozero.Moe-AI	3007677483
+1	Italian	application/x-vnd.atomozero.Moe-AI	4191401467
 {0, plural,one{# second}other{# seconds}}	MascotMenu		{0, plural,one{# secondo}other{# secondi}}
 About	MascotMenu		Informazioni
 bottom	MascotMenu		fondo
@@ -168,3 +168,11 @@ Shall I run "%s" in the Terminal? Say yes or no.	GeminiClient		Vuoi che esegua "
 Shall I press %s? In this window there is "%s". Say yes or no.	GeminiClient		Vuoi che prema %s? In questa finestra c'è "%s". Dimmi sì o no.
 Shall I run the command "%s"? Say yes or no.	GeminiClient		Vuoi che esegua il comando "%s"? Dimmi sì o no.
 Shall I start the program "%s"? Say yes or no.	GeminiClient		Vuoi che avvii il programma "%s"? Dimmi sì o no.
+Dictation: speak and I will write. Say "stop dictation" when you are done.	GeminiClient		Dettatura: parla e io scrivo. Quando hai finito di' "fine dettatura".
+Dictation finished.	GeminiClient		Dettatura finita.
+Reminder: %s	Voice		Promemoria: %s
+Time's up!	Voice		Tempo scaduto!
+Sorry, I did not understand when. Say for example "in 20 minutes" or "at 15:30".	GeminiClient		Scusa, non ho capito quando. Di' per esempio "tra 20 minuti" o "alle 15:30".
+I found no reminder like that.	GeminiClient		Non ho trovato un promemoria così.
+Sorry, I could not do that.	GeminiClient		Scusa, non ci sono riuscita.
+I could not type it: dictation stopped.	GeminiClient		Non sono riuscita a scrivere: dettatura finita.
