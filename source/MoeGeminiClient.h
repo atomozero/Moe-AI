@@ -105,6 +105,7 @@ private:
                                        bigtime_t timeout);
   BString _Collect(BPrivate::Network::BHttpResult& result,
                    const char* model, int32* status);
+  bool    _SpeakOffline(const BString& text, BMallocIO& wav);
   // Takes the screenshot while the user speaks
   void    _ShootEarly(void);
   BString _Contents(const std::vector<Turn>& current);

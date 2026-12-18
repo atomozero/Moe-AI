@@ -31,6 +31,12 @@
 #include <HttpRequest.h>
 #include <HttpResult.h>
 #include <HttpSession.h>
+#include <LocaleRoster.h>
+#include <ctype.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <Language.h>
 #include <List.h>
 #include <Locale.h>
@@ -1013,8 +1019,85 @@ MoeGeminiClient::_Speak(const BString& text, BMessenger replyTo)
     }
   } else {
     moe_log("tts", "failed: %s", _ApiError(response, status).String());
+    // No voice from Gemini: the voice of this computer, if there is one
+    BMallocIO wav;
+    if (atomic_get(&sCancel) == 0 && _SpeakOffline(text, wav))
+      audio.AddData("wav", B_RAW_TYPE, wav.Buffer(), wav.BufferLength());
   }
   replyTo.SendMessage(&audio);
+}
+
+
+// The voice of this computer, eSpeak NG, for when Gemini has none left:
+// less pleasant, but Moe is not silent. The text goes through a file,
+// never through a shell.
+bool
+MoeGeminiClient::_SpeakOffline(const BString& text, BMallocIO& wav)
+{
+  static const char* kPaths[] = {
+    "/boot/system/bin/espeak-ng",
+    "/boot/system/non-packaged/bin/espeak-ng",
+    "/boot/home/config/non-packaged/bin/espeak-ng", NULL
+  };
+  const char* program = NULL;
+  for (int32 i = 0; kPaths[i] != NULL && program == NULL; i++) {
+    if (access(kPaths[i], X_OK) == 0)
+      program = kPaths[i];
+  }
+  if (program == NULL)
+    return false;
+
+  BString language("en");
+  BMessage languages;
+  if (BLocaleRoster::Default()->GetPreferredLanguages(&languages) == B_OK) {
+    BString first = languages.GetString("language", "en");
+    language.SetTo(first.String(), 2);
+  }
+  for (int32 i = 0; i < language.Length(); i++) {
+    if (!isalpha((uint8)language[i]))
+      language = "en";
+  }
+
+  char textPath[] = "/tmp/moe_voice_XXXXXX";
+  int fd = mkstemp(textPath);
+  if (fd < 0)
+    return false;
+  write(fd, text.String(), text.Length());
+  close(fd);
+
+  bigtime_t start = system_time();
+  int pipeFds[2];
+  if (pipe(pipeFds) != 0) {
+    unlink(textPath);
+    return false;
+  }
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, pipeFds[1], STDOUT_FILENO);
+  posix_spawn_file_actions_addclose(&actions, pipeFds[0]);
+  posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null",
+                                   O_WRONLY, 0);
+  const char* argv[] = { program, "-v", language.String(), "-s", "165",
+                         "--stdout", "-f", textPath, NULL };
+  pid_t pid;
+  int error = posix_spawn(&pid, program, &actions, NULL,
+                          (char* const*)argv, environ);
+  posix_spawn_file_actions_destroy(&actions);
+  close(pipeFds[1]);
+  if (error == 0) {
+    char buffer[16384];
+    ssize_t got;
+    while ((got = read(pipeFds[0], buffer, sizeof(buffer))) > 0)
+      wav.Write(buffer, got);
+    int status;
+    waitpid(pid, &status, 0);
+  }
+  close(pipeFds[0]);
+  unlink(textPath);
+  bool ok = error == 0 && wav.BufferLength() > 44;
+  moe_log("tts", "espeak-ng (%s): %s in %.1f s", language.String(),
+          ok ? "ok" : "failed", _Seconds(start));
+  return ok;
 }
 
 
