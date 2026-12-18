@@ -11,9 +11,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <Application.h>
 #include <Autolock.h>
 #include <Directory.h>
+#include <Entry.h>
 #include <String.h>
 #include <Button.h>
 #include <Catalog.h>
@@ -43,6 +45,8 @@ static const int32 kMinBurst = kRate * 3 / 10;        // 0.3 s
 static const int32 kMaxBurst = kRate * 18 / 10;       // 1.8 s
 static const char* kTemplatesFile = "wake_templates";
 static const char* kEnabledFile = "wake_enabled";
+static const char* kHistoryFile = "wake_history";
+static const off_t kHistoryMax = 200 * 1024;
 
 
 // #pragma mark - Features
@@ -683,4 +687,31 @@ MoeWakeRecordWindow::QuitRequested(void)
     be_app->PostMessage(&stop);
   }
   return true;
+}
+
+
+void
+MoeWake::History(const char* line)
+{
+  BString path = _ConfigPath(kHistoryFile);
+  BEntry entry(path.String());
+  off_t size = 0;
+  if (entry.GetSize(&size) == B_OK && size > kHistoryMax) {
+    BString old(kHistoryFile);
+    old << ".old";
+    BEntry(_ConfigPath(old.String()).String()).Remove();
+    entry.Rename(_ConfigPath(old.String()).String());
+  }
+  create_directory(MOE_CONFIG_DIRECTORY, 0755);
+  BFile file(path.String(), B_WRITE_ONLY | B_CREATE_FILE | B_OPEN_AT_END);
+  if (file.InitCheck() != B_OK)
+    return;
+  time_t now = time(NULL);
+  char stamp[32];
+  struct tm local;
+  strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S",
+           localtime_r(&now, &local));
+  BString text(stamp);
+  text << "\t" << line << "\n";
+  file.Write(text.String(), text.Length());
 }

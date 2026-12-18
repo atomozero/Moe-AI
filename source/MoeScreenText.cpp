@@ -3,6 +3,7 @@
  */
 #include "MoeScreenText.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <Application.h>
@@ -17,6 +18,7 @@
 #include <WindowInfo.h>
 #include "MoeDebugLog.h"
 #include "MoeDefs.h"
+#include "MoeSystemTools.h"
 
 using MoeScreenText::Item;
 
@@ -27,12 +29,14 @@ const bigtime_t kTimeout = 250000;    // per message
 const int32 kMaxViews = 150;
 const int32 kMaxMenuItems = 120;
 const int32 kMaxPerMenu = 20;         // items listed of one menu
+const int32 kMaxTextBytes = 900;      // of a text view, start and end
 const size_t kMaxSubmenus = 6;        // more are a list, like the fonts
 const int32 kDesktopFeel = 1024;      // Tracker's desktop window
 const int32 kScreenSaverFeel = 1026;  // the screen saver's window
 const int32 kLastModalFeel = 3;       // B_MODAL_ALL_WINDOW_FEEL
 const int32 kLastFloatingFeel = 6;    // B_FLOATING_ALL_WINDOW_FEEL
 const char* kDeskbar = "application/x-vnd.Be-TSKB";
+const char* kTracker = "application/x-vnd.Be-TRAK";
 
 std::vector<Item> sItems;
 
@@ -120,6 +124,102 @@ _Kind(const BMessage& suites)
 }
 
 
+// A range of a text view's text, by bytes; the property takes no other
+// specifier
+static bool
+_TextRange(Window& window, const int32* path, int depth, int32 from,
+           int32 length, BString& out)
+{
+  BMessage get(B_GET_PROPERTY), reply;
+  get.AddSpecifier("Text", from, length);
+  for (int i = depth - 1; i >= 0; i--)
+    get.AddSpecifier("View", path[i]);
+  const char* value;
+  if (!window.Ask(get, reply) || reply.FindString("result", &value) != B_OK)
+    return false;
+  out = value;
+  return true;
+}
+
+
+// Whole characters only, at both ends of a piece cut by bytes
+static void
+_WholeChars(BString& text)
+{
+  int32 start = 0;
+  while (start < text.Length() && ((unsigned char)text[start] >> 6) == 0x2)
+    start++;
+  text.Remove(0, start);
+  int32 end = text.Length();
+  int32 lead = end - 1;
+  while (lead >= 0 && ((unsigned char)text[lead] >> 6) == 0x2)
+    lead--;
+  if (lead >= 0 && (unsigned char)text[lead] >= 0xc0) {
+    unsigned char c = text[lead];
+    int32 size = (c >> 5) == 0x6 ? 2 : (c >> 4) == 0xe ? 3 : 4;
+    if (lead + size > end)
+      text.Truncate(lead);
+  }
+}
+
+
+// What a text view of several lines holds, so that the model can write
+// in the right place and knows what is there: the start and the end of
+// a long text, and where the cursor is. Fields of one line are left
+// out: a password is typed in one.
+BString
+_TextContent(Window& window, const int32* path, int depth, BRect frame)
+{
+  if (frame.Height() < 40)
+    return BString();
+  BMessage count(B_COUNT_PROPERTIES), reply;
+  _ViewPath(count, "Text", path, depth);
+  int32 bytes = 0;
+  if (!window.Ask(count, reply) || reply.FindInt32("result", &bytes) != B_OK)
+    return BString();
+  BString shown;
+  if (bytes <= kMaxTextBytes) {
+    if (bytes > 0 && !_TextRange(window, path, depth, 0, bytes, shown))
+      return BString();
+  } else {
+    BString head, tail;
+    if (!_TextRange(window, path, depth, 0, kMaxTextBytes * 2 / 3, head)
+        || !_TextRange(window, path, depth, bytes - kMaxTextBytes / 3,
+                       kMaxTextBytes / 3, tail))
+      return BString();
+    _WholeChars(head);
+    _WholeChars(tail);
+    shown << head << " [\xe2\x80\xa6] " << tail;
+  }
+  shown.ReplaceAll("\\", "\\\\");
+  shown.ReplaceAll("\n", "\\n");
+  shown.ReplaceAll("\"", "\\\"");
+  BString out;
+  out << ", " << bytes << " bytes";
+  if (bytes > 0)
+    out << ": \"" << shown << "\"";
+  BMessage selection(B_GET_PROPERTY);
+  _ViewPath(selection, "selection", path, depth);
+  reply.MakeEmpty();
+  int32 from, to;
+  if (window.Ask(selection, reply)
+      && reply.FindInt32("result", 0, &from) == B_OK
+      && reply.FindInt32("result", 1, &to) == B_OK) {
+    if (from == to) {
+      if (from <= 0)
+        out << " (cursor at the start)";
+      else if (from >= bytes)
+        out << " (cursor at the end)";
+      else
+        out << " (cursor at byte " << from << ")";
+    } else {
+      out << " (bytes " << from << " to " << to << " selected)";
+    }
+  }
+  return out;
+}
+
+
 struct Walk {
   Window& window;
   BString text;
@@ -200,6 +300,8 @@ struct Walk {
         text << " " << item.id << " " << kind;
         if (label.Length() > 0)
           text << " \"" << label << "\"";
+        if (kind == "text")
+          text << _TextContent(window, path, depth + 1, screen & clip);
         text << "\n";
       }
       if (depth < 10)
@@ -264,6 +366,13 @@ struct Menus {
           sItems.push_back(item);
           line << (line.Length() > 0 ? ", " : "") << item.id << " "
                << label;
+          BMessage enabled(B_GET_PROPERTY), enabledReply;
+          enabled.AddSpecifier("Enabled");
+          _MenuPath(enabled, path, true);
+          bool on = true;
+          if (window.Ask(enabled, enabledReply)
+              && enabledReply.FindBool("result", &on) == B_OK && !on)
+            line << " (off)";
         }
       }
       path.pop_back();
@@ -392,6 +501,15 @@ MoeScreenText::Describe(bigtime_t budget)
   if (walk.text.Length() > 0)
     text << "Controls of " << frontId << ":\n" << walk.text;
 
+  // A Tracker window shows a folder: its files, which "open" can take
+  app_info frontApp;
+  if (be_roster->GetRunningAppInfo(front->team, &frontApp) == B_OK
+      && strcmp(frontApp.signature, kTracker) == 0 && front->name[0] == '/') {
+    BString files;
+    MoeSystemTools::List(front->name, files);
+    text << "Folder shown in " << frontId << ": " << files << "\n";
+  }
+
   Menus menus = { window, BString(), 0, std::vector<BString>(),
                   front->team, front->client_port, front->client_token };
   std::vector<int32> menuPath;
@@ -430,7 +548,6 @@ MoeScreenText::Describe(bigtime_t budget)
           "%.0f ms%s", (int)windows, (int)walk.controls, (int)menus.items,
           (int)window.messages, (system_time() - start) / 1000.0,
           late ? " (stopped: too slow)" : "");
-  moe_log("screen", "%s", text.String());
   return text;
 }
 

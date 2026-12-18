@@ -69,6 +69,7 @@ private:
   float             fWakeThreshold;
   bool              fWakeOn;
   bool              fWakePending;  // heard, the toggle is on its way
+  bool              fFromWake;     // listening after the wake word
   status_t          fWakeError;
   BMessenger        fRecordTo;
   // Receives the answers to the question asked last; replaced or

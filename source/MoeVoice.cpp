@@ -236,6 +236,7 @@ MoeVoiceController::MoeVoiceController(void)
     fWakeThreshold(0),
     fWakeOn(false),
     fWakePending(false),
+    fFromWake(false),
     fWakeError(B_OK),
     fAsk(NULL)
 {
@@ -383,6 +384,11 @@ MoeVoiceController::_Heard(void)
           (system_time() - fListenStart) / 1000000.0,
           pcm.BufferLength() / (2.0 * MoeVoiceRecorder::kRate),
           speech ? "speech" : "nothing heard");
+  if (fFromWake) {
+    // Whether the wake word was meant: a question follows it
+    MoeWake::History(speech ? "after\tspeech" : "after\tsilence");
+    fFromWake = false;
+  }
   if (!speech) {
     fState = IDLE;
     _Say(B_TRANSLATE("I didn't hear anything."), true);
@@ -416,6 +422,7 @@ MoeVoiceController::MessageReceived(BMessage* msg)
       bool wake = msg->GetBool("wake", false);
       moe_log("voice", wake ? "wake word" : "click");
       fWakePending = false;
+      fFromWake = wake && fState == IDLE;
       BRect frame;
       if (msg->FindRect("mascot_frame", &frame) == B_OK)
         fMascot = frame;
@@ -621,17 +628,26 @@ MoeVoiceController::_WakeSegment(BMessage* msg)
   // close one is too easily a chance
   float best = 1e9;
   int32 close = 0;
+  BString distances;
   for (size_t i = 0; i < fWakeWords.size(); i++) {
     float distance = MoeWake::Distance(features, fWakeWords[i]);
     best = std::min(best, distance);
     if (distance < fWakeThreshold)
       close++;
+    distances << (i > 0 ? "," : "") << BString().SetToFormat("%.2f",
+                                                             distance);
   }
   bool wake = close >= std::min((int32)fWakeWords.size(), (int32)2);
   moe_log("wake", "heard %.2f s: distance %.2f, threshold %.2f, %d of %d "
           "close%s (%.0f ms)", seconds, best, fWakeThreshold, (int)close,
           (int)fWakeWords.size(), wake ? ": it's me!" : "",
           (system_time() - start) / 1000.0);
+  // seconds, threshold, distance to each recording, how many close, woke
+  BString line;
+  line.SetToFormat("sound\t%.2f\t%.2f\t%s\t%d\t%s", seconds,
+                   fWakeThreshold, distances.String(), (int)close,
+                   wake ? "wake" : "-");
+  MoeWake::History(line.String());
   if (!wake)
     return;
 

@@ -42,6 +42,10 @@ namespace MoeWake {
 
   bool  Load(std::vector<Features>& recordings, float* threshold);
   bool  Save(const std::vector<Features>& recordings, float threshold);
+  // Adds a line to wake_history, a record of what the detector heard
+  // and whether a question followed, to tune it on real use: numbers
+  // only, no sound. Kept under about 200 KB.
+  void  History(const char* line);
   bool  IsEnabled(void);
   void  SetEnabled(bool enabled);
 }

@@ -140,6 +140,7 @@ private:
   // An action that cannot be undone, waiting for the user's yes
   Action            fConfirm;
   BString           fTyped;      // the text last typed, for the Terminal
+  BString           fResult;     // of the last file or system action
   // A task of several steps: what was asked, the system prompt and the
   // history of its requests, what is done so far
   BString           fStepTask;

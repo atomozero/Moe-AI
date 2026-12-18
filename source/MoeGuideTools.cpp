@@ -80,7 +80,10 @@ const char* MoeGuideTools::kActionsPrompt =
   "left corner goes. \"click\", "
   "\"double_click\", \"right_click\": x and y say where, as for "
   "pointing, on something visible in the screenshot. \"type\": target is "
-  "the exact text to type in the active window. \"key\": target is a key "
+  "the exact text to type in the active window, where the cursor is. "
+  "\"append\": target is text to add at the end of the document or field "
+  "that has the focus; start it with a new line (\\n) to add a line. "
+  "\"key\": target is a key "
   "or shortcut: enter, tab, esc, backspace, delete, space, up, down, "
   "left, right, home, end, pageup, pagedown, f1 to f12, or alt+ a letter "
   "(on Haiku shortcuts use alt, for example alt+s to save). "
@@ -94,7 +97,8 @@ const char* MoeGuideTools::kActionsSchemaFields =
   "\"action\":{\"type\":\"string\",\"enum\":[\"none\",\"open_app\","
   "\"switch_to\",\"close_window\",\"move_window\",\"click\","
   "\"double_click\","
-  "\"right_click\",\"type\",\"key\",\"scroll_up\",\"scroll_down\"]},"
+  "\"right_click\",\"type\",\"append\",\"key\",\"scroll_up\","
+  "\"scroll_down\"]},"
   "\"target\":{\"type\":\"string\"},";
 
 const char* MoeGuideTools::kPointAtName = "point_at";
@@ -690,6 +694,15 @@ MoeGuideTools::Act(const BString& action, const BString& target,
     return _Key("alt+w");
   if (action == "move_window")
     return _MoveWindow(target, hasPoint, point);
+  if (action == "append") {
+    // At the end of the text, whatever the model knows of the cursor
+    if (target.Length() == 0 || !_Key("alt+end"))
+      return false;
+    snooze(50000);
+    BString args("{\"chars\":\"");
+    args << MoeJsonHelper::Escape(target.String()) << "\"}";
+    return _Input("key_stroke", args);
+  }
   if (action == "type") {
     BString args("{\"chars\":\"");
     args << MoeJsonHelper::Escape(target.String()) << "\"}";

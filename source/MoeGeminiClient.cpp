@@ -42,6 +42,7 @@
 #include "MoeGuideTools.h"
 #include "MoeJsonHelper.h"
 #include "MoeScreenText.h"
+#include "MoeSystemTools.h"
 #include "MoeGeminiClient.h"
 
 #undef B_TRANSLATION_CONTEXT
@@ -903,8 +904,8 @@ static const char* kStepsNote =
   "last). You will then get the screen again and go on. \"next\" is "
   "true while \"rest\" is not empty. \"say\" tells in a few words what "
   "you are doing. For \"type\", target is the text itself, never an id; "
-  "it writes where the cursor is, which is at the start of a document "
-  "just opened: to add at the end, first press the key alt+end. "
+  "it writes where the cursor is; to add at the end of a document, use "
+  "\"append\" instead. The description shows the text of a document. "
   "Example, \"write hello in the document and save it\": first "
   "{\"action\":\"click\",\"target\":\"c1\",\"rest\":\"type hello, "
   "then save\",\"next\":true}, then {\"action\":\"type\",\"target\":"
@@ -955,12 +956,31 @@ _NeedsLook(const BString& heard)
     "messagg", "messag", "error", NULL };
   static const char* kWords[] = {
     "sito", "siti", "dice", "dicono", "say", "says", "vedi", "vede",
-    "vedo", "see", "leggi", "leggere", "leggimi", "legge", "read",
-    "aspetto", NULL };
+    "vedo", "see", "aspetto", NULL };
+  // Files, folders and commands are answered with the tools, never from
+  // a picture; the text of documents is in the screen in words
+  static const char* kNotLook[] = { "file", "files", "cartella",
+    "cartelle", "folder", "folders", "directory", "disco", "dischi", "disk",
+    "comando", "comandi", "command", "commands", "terminale", "terminal",
+    NULL };
   static const char* kPhrases[] = {
     "cosa c'", "cosa c\xe2\x80\x99", "what's on", "what is on", NULL };
   BString text(heard);
   text.ToLower();
+  // First the words that rule the picture out, wherever they are
+  for (int i = 0; kNotLook[i] != NULL; i++) {
+    for (int32 at = text.FindFirst(kNotLook[i]); at >= 0;
+         at = text.FindFirst(kNotLook[i], at + 1)) {
+      int32 after = at + strlen(kNotLook[i]);
+      bool startsWord = at == 0 || (!isalpha((unsigned char)text[at - 1])
+                                    && (unsigned char)text[at - 1] < 0x80);
+      bool endsWord = after >= text.Length()
+        || (!isalpha((unsigned char)text[after])
+            && (unsigned char)text[after] < 0x80);
+      if (startsWord && endsWord)
+        return false;
+    }
+  }
   for (int i = 0; kPhrases[i] != NULL; i++) {
     if (text.FindFirst(kPhrases[i]) >= 0)
       return true;
@@ -1421,6 +1441,13 @@ MoeGeminiClient::_TextSchema(void)
     ? "\"action\":{\"type\":\"string\",\"enum\":[\"none\"]},"
       "\"target\":{\"type\":\"string\"},"
     : MoeGuideTools::kActionsSchemaFields);
+  // With the screen in words, files and commands too
+  if (fActions == "yes") {
+    BString more(MoeSystemTools::kSchemaNames);
+    more << "]";
+    fields.Replace("\"scroll_down\"]", BString("\"scroll_down\"") << more,
+                   1);
+  }
   BString schema("{\"type\":\"object\",\"properties\":{");
   schema << fields << "\"say\":{\"type\":\"string\"},"
             "\"point\":{\"type\":\"boolean\"},"
@@ -1496,6 +1523,8 @@ MoeGeminiClient::_Steps(BMessenger replyTo, BString& answer)
       break;
     fStepDone << fStepCount << ". " << what
               << (done ? ": done" : ": it failed") << "\n";
+    if (fResult.Length() > 0)
+      fStepDone << "Result:\n" << fResult << "\n";
     fStepCount++;
     BString note(_LocalContext());
     note << "\n" << MoeScreenText::Describe() << "\nTask: " << fStepTask
@@ -1518,7 +1547,9 @@ MoeGeminiClient::_Steps(BMessenger replyTo, BString& answer)
     answer = _MemberString(json, "say");
     answer.Trim();
     moe_log("steps", "step %d: %s", (int)fStepCount, json.String());
-    bool more = _MoreSteps(json);
+    // After a file or a command the model answers with what came of it
+    bool more = _MoreSteps(json)
+      || MoeSystemTools::GivesResult(_MemberString(json, "action").Trim());
     _TakeAction(json, fStepTask, BString(), answer);
     if (!more)
       fStepTask = "";    // its action, if any, is done after the answer
@@ -1580,7 +1611,7 @@ MoeGeminiClient::_LocalAnswer(const BString& heard, const BString& llmUrl,
     if (fActions != "no")
       prompt << kIdsNote;
     if (fActions == "yes")
-      prompt << kStepsNote;
+      prompt << kStepsNote << MoeSystemTools::kPrompt;
     BString messages("[{\"role\":\"system\",\"content\":\"");
     messages << MoeJsonHelper::Escape(prompt.String()) << "\"}" << history;
     stepPrefix = messages;
@@ -1670,7 +1701,8 @@ MoeGeminiClient::_LocalAnswer(const BString& heard, const BString& llmUrl,
 
   // 4. The next steps
   if (!look && fActions == "yes" && stepPrefix.Length() > 0
-      && _MoreSteps(json)) {
+      && (_MoreSteps(json)
+          || MoeSystemTools::GivesResult(_MemberString(json, "action").Trim()))) {
     fStepTask = heard;
     fStepPrefix = stepPrefix;
     fStepModel = textModel;
@@ -2054,7 +2086,7 @@ MoeGeminiClient::_TakeAction(const BString& json, const BString& heard,
       && MoeScreenText::Find(action.target, &item)) {
     action.label = item.label;
     // An id to type: the model means the field, not its name in it
-    if (action.action == "type") {
+    if (action.action == "type" || action.action == "append") {
       moe_log("action", "type %s: a click on it instead",
               action.target.String());
       action.action = "click";
@@ -2093,7 +2125,7 @@ MoeGeminiClient::_TakeAction(const BString& json, const BString& heard,
       answer = ask;      // not "I am doing it", then a question
       return;
     }
-    if (action.action == "type")
+    if (action.action == "type" || action.action == "append")
       fTyped = action.target;
     fToRun = action;
   } else if (fActions == "no") {
@@ -2122,9 +2154,15 @@ MoeGeminiClient::_RunAction(void)
     return false;
   }
   bigtime_t start = system_time();
-  bool done = fGuide->Act(action.action, action.target, action.hasPoint,
-                          action.x, action.y, action.width, action.height,
-                          action.label, action.confirmed);
+  fResult = "";
+  bool done;
+  if (MoeSystemTools::IsTool(action.action)) {
+    done = MoeSystemTools::Run(action.action, action.target, fResult);
+  } else {
+    done = fGuide->Act(action.action, action.target, action.hasPoint,
+                       action.x, action.y, action.width, action.height,
+                       action.label, action.confirmed);
+  }
   moe_log("action", "%s %s in %.1f s", action.action.String(),
           done ? "done" : "failed", _Seconds(start));
   return done;
@@ -2144,6 +2182,16 @@ MoeGeminiClient::_ConfirmQuestion(const Action& action)
       && MoeScreenText::IsDangerous(item.label)) {
     line.SetToFormat(B_TRANSLATE("Shall I choose \"%s\"? Say yes or "
                                  "no."), item.label.String());
+    return line;
+  }
+  if (MoeSystemTools::NeedsYes(action.action, action.target)) {
+    if (action.action == "open") {
+      line.SetToFormat(B_TRANSLATE("Shall I start the program \"%s\"? Say "
+                                   "yes or no."), action.target.String());
+    } else {
+      line.SetToFormat(B_TRANSLATE("Shall I run the command \"%s\"? Say "
+                                   "yes or no."), action.target.String());
+    }
     return line;
   }
   BString app, window;
@@ -2176,7 +2224,8 @@ MoeGeminiClient::_ConfirmQuestion(const Action& action)
                      action.target.String());
     return line;
   }
-  if (terminal && (enter || (action.action == "type"
+  if (terminal && (enter || ((action.action == "type"
+                              || action.action == "append")
                              && action.target.FindFirst('\n') >= 0))) {
     BString command(enter ? fTyped : action.target);
     command.RemoveAll("\n");

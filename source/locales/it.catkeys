@@ -1,4 +1,4 @@
-1	Italian	application/x-vnd.atomozero.Moe-AI	2876457065
+1	Italian	application/x-vnd.atomozero.Moe-AI	3007677483
 {0, plural,one{# second}other{# seconds}}	MascotMenu		{0, plural,one{# secondo}other{# secondi}}
 About	MascotMenu		Informazioni
 bottom	MascotMenu		fondo
@@ -166,3 +166,5 @@ I stopped: the model did not answer.	GeminiClient		Mi sono fermata: il modello n
 Done.	GeminiClient		Fatto.
 Shall I run "%s" in the Terminal? Say yes or no.	GeminiClient		Vuoi che esegua "%s" nel Terminale? Dimmi sì o no.
 Shall I press %s? In this window there is "%s". Say yes or no.	GeminiClient		Vuoi che prema %s? In questa finestra c'è "%s". Dimmi sì o no.
+Shall I run the command "%s"? Say yes or no.	GeminiClient		Vuoi che esegua il comando "%s"? Dimmi sì o no.
+Shall I start the program "%s"? Say yes or no.	GeminiClient		Vuoi che avvii il programma "%s"? Dimmi sì o no.
