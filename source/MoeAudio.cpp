@@ -12,12 +12,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <MediaRecorder.h>
 #include <MediaRoster.h>
 #include <SoundPlayer.h>
 #include "MoeDefs.h"
 #include "MoeAudio.h"
+#include "MoeDebugLog.h"
 
 
 static const char kB64[] =
@@ -478,6 +480,7 @@ MoeVoicePlayer::Play(const void* wav, size_t size)
   fPcm.SetSize(0);
   fPcm.Seek(0, SEEK_SET);
   fPcm.Write(samples, sampleBytes & ~(size_t)(channels * 2 - 1));
+  _TrimTail(channels, rate);
   fOffset = 0;
   fDone = false;
 
@@ -500,6 +503,53 @@ MoeVoicePlayer::Play(const void* wav, size_t size)
   }
   fPlayer->SetHasData(true);
   return B_OK;
+}
+
+
+// Some speech models end their audio with a burst of loud noise after the
+// last word: when the last half second has a quiet moment followed by
+// clipped samples, the sound ends at that quiet moment. The end then fades
+// out, so that it does not click.
+void
+MoeVoicePlayer::_TrimTail(uint16 channels, uint32 rate)
+{
+  int16* pcm = (int16*)fPcm.Buffer();
+  size_t frames = fPcm.BufferLength() / (channels * 2);
+  size_t window = std::max((uint32)1, rate / 50);
+  size_t tail = std::min(frames, (size_t)(rate / 2));
+  if (frames < window * 4)
+    return;
+
+  size_t quietEnd = 0;
+  bool clipped = false;
+  for (size_t start = frames - tail; start + window <= frames;
+       start += window) {
+    int peak = 0;
+    for (size_t i = start * channels; i < (start + window) * channels; i++)
+      peak = std::max(peak, abs((int)pcm[i]));
+    if (peak < 2000)
+      quietEnd = start + window;
+    else if (peak >= 30000 && quietEnd != 0) {
+      clipped = true;
+      break;
+    }
+  }
+  if (clipped && quietEnd < frames) {
+    moe_log("voice", "cut %.2f s of noise at the end",
+            (frames - quietEnd) / (float)rate);
+    frames = quietEnd;
+    fPcm.SetSize(frames * channels * 2);
+    pcm = (int16*)fPcm.Buffer();
+  }
+
+  size_t fade = std::min(frames, (size_t)(rate / 100));
+  for (size_t f = 0; f < fade; f++) {
+    float gain = f / (float)fade;
+    for (uint16 c = 0; c < channels; c++) {
+      int16& sample = pcm[(frames - 1 - f) * channels + c];
+      sample = (int16)(sample * gain);
+    }
+  }
 }
 
 

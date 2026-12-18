@@ -121,6 +121,10 @@ enum
   MOE_VOICE_SAY                   = 'Mvsy',
   // Voice controller, every few seconds: is a reminder due?
   MOE_REMINDER_CHECK              = 'Mrck',
+  // Voice controller -> app -> mascots: listening ("on") or not; the
+  // light on the mascot's head pulses on its own timer
+  MOE_LISTEN_LIGHT                = 'Mlli',
+  MOE_LIGHT_TICK                  = 'Mltk',
   // Wake word: a burst of speech from the listener ("pcm"); settings
   // changed; recording started or stopped ("start", "reply_to"); one
   // recording's "features" for the record window; recordings saved

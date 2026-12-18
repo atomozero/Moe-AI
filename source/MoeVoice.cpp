@@ -240,6 +240,7 @@ MoeVoiceController::MoeVoiceController(void)
     fFromWake(false),
     fListenAgain(false),
     fContinued(false),
+    fLightOn(false),
     fReminderTimer(NULL),
     fWakeError(B_OK),
     fAsk(NULL)
@@ -596,6 +597,7 @@ MoeVoiceController::MessageReceived(BMessage* msg)
       break;
   }
   _UpdateWake();
+  _UpdateLight();
 }
 
 
@@ -756,4 +758,18 @@ MoeVoiceController::_PutBackReminder(void)
   BString text(fReminder == "|" ? BString() : fReminder);
   fReminder = "";
   MoeReminders::Put(time(NULL) + 60, text);
+}
+
+
+// The light on Moe's hair band pulses while she listens
+void
+MoeVoiceController::_UpdateLight(void)
+{
+  bool on = fState == LISTENING;
+  if (on == fLightOn)
+    return;
+  fLightOn = on;
+  BMessage light(MOE_LISTEN_LIGHT);
+  light.AddBool("on", on);
+  be_app->PostMessage(&light);
 }

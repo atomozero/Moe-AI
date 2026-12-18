@@ -100,6 +100,7 @@ public:
 private:
   static void _Fill(void* cookie, void* buffer, size_t size,
                     const media_raw_audio_format& format);
+  void        _TrimTail(uint16 channels, uint32 rate);
 
   BMessenger    fTarget;
   BSoundPlayer* fPlayer;

@@ -76,6 +76,7 @@ MoeMascot::MoeMascot(const entry_ref &ref, MoeSurface *surface)
   , mBackgroundCheck(NULL)
 {
   this->AttachSurface(surface);
+  this->PlaceLight();
   this->InitAttr();
   BLooper *activater = this->SliceAt(0)->Looper();
   activater->Lock();
@@ -1024,4 +1025,48 @@ MoeMascot::MessageReceived(BMessage *msg)
       this->PursuitNode(msg);
       break;
     }
+}
+
+
+// The listening light: on the front of the hair band of the mascot that
+// comes with Moe; on another, on top of the head, a little below the
+// top of the picture's opaque part
+void
+MoeMascot::PlaceLight(void)
+{
+  if (strcmp(mEntry.name, "moe.png") == 0)
+    {
+      this->SetLightSpot(46.5 / 98, 23.5 / 168);
+      return;
+    }
+  const BBitmap *bitmap = this->Surface()->Bitmap();
+  BRect bounds = this->Surface()->Bounds();
+  if (bitmap == NULL || bitmap->ColorSpace() != B_RGBA32)
+    return;
+  int32 w = bounds.IntegerWidth() + 1;
+  int32 h = bounds.IntegerHeight() + 1;
+  const uint8 *bits = (const uint8 *)bitmap->Bits();
+  int32 bpr = bitmap->BytesPerRow();
+  int32 top = -1;
+  for (int32 y = 0; y < h && top < 0; y++)
+    for (int32 x = 0; x < w; x++)
+      if (bits[y * bpr + x * 4 + 3] > 128)
+	{
+	  top = y;
+	  break;
+	}
+  if (top < 0)
+    return;
+  int32 y = std::min(h - 1, top + h / 12);
+  int32 left = -1, right = -1;
+  for (int32 x = 0; x < w; x++)
+    if (bits[y * bpr + x * 4 + 3] > 128)
+      {
+	if (left < 0)
+	  left = x;
+	right = x;
+      }
+  if (left < 0)
+    return;
+  this->SetLightSpot((left + right + 1) / 2.0f / w, (y + 0.5f) / h);
 }

@@ -410,6 +410,11 @@ MoeApplication::MessageReceived(BMessage *msg)
       MoeBubbleWindow::Window()->PostMessage(msg);
       break;
 
+    case MOE_LISTEN_LIGHT:
+      for (int32 i = 0; i < mMascotManager.CountMascots(); i++)
+	mMascotManager.MascotAt(i)->PostMessage(msg);
+      break;
+
     case MOE_VOICE_CANCEL:
     case MOE_WAKE_RELOAD:
     case MOE_WAKE_RECORD:

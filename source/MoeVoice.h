@@ -74,6 +74,8 @@ private:
   bool              fContinued;    // this listening goes on dictating
   BString           fReminder;     // being said, put back if stopped
   void              _PutBackReminder(void);
+  bool              fLightOn;      // the mascot shows she listens
+  void              _UpdateLight(void);
   BMessageRunner*   fReminderTimer;
   void              _CheckReminders(void);
   void              _AfterAnswer(void);

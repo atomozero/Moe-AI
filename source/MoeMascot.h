@@ -85,6 +85,7 @@ private:
 
   void Wink(void);
   static float SeatedYRate(const BBitmap *bitmap, BRect bounds);
+  void PlaceLight(void);
   void WinkDone(void);
 
   entry_ref mEntry;

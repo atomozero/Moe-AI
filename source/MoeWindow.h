@@ -36,6 +36,7 @@
 class MoeSurface;
 class MoeWindowSlice;
 class MoeAnime;
+class BMessageRunner;
 class BMessage;
 
 
@@ -79,6 +80,10 @@ public:
   void UnlockBitmap(void);
   const BBitmap *Bitmap(void) const;
 
+  // Where the light that shows Moe listening goes, as a fraction of
+  // the picture's width and height (her hair band); negative for none
+  void SetLightSpot(float x, float y);
+
   void AddAnime(MoeAnime *anime);
   int32 CountAnimes(void);
   MoeAnime *AnimeAt(int32 index);
@@ -114,6 +119,14 @@ private:
   BBitmap *mRing;      // screen around the window, 1 px wide, at capture
   BRect mRingRect;
   int32 mShowCount;
+
+  void DrawLight(BView *view);
+  BRect LightRect(void);
+  void SetListening(bool on);
+  float mLightX, mLightY;
+  bool mLightOn;
+  int32 mLightPhase;
+  BMessageRunner *mLightTimer;
 };
 
 

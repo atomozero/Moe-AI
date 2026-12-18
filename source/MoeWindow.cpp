@@ -33,7 +33,10 @@
 #include <Screen.h>
 #include <Window.h>
 #include <OS.h>
+#include <MessageRunner.h>
+#include <cmath>
 #include "MoeDefs.h"
+#include "MoeDebugLog.h"
 #include "MoeSurface.h"
 #include "MoeAnime.h"
 #include "MoeWindowSlice.h"
@@ -83,12 +86,18 @@ MoeWindow::MoeWindow(const char *name)
   , mPoint(-10000, -10000)
   , mRing(NULL)
   , mShowCount(-1)
+  , mLightX(-1)
+  , mLightY(-1)
+  , mLightOn(false)
+  , mLightPhase(0)
+  , mLightTimer(NULL)
 {
 }
 
 
 MoeWindow::~MoeWindow(void)
 {
+  delete mLightTimer;
   delete mBackground;
   delete mRing;
   delete mBitmap;
@@ -255,6 +264,7 @@ MoeWindow::ComposeBitmap(bool captureScreen)
 	  if (anime)
 	    anime->Draw(mOffscreenView);
 	}
+      this->DrawLight(mOffscreenView);
       mOffscreenView->Sync();
       mBitmap->Unlock();
       return;
@@ -295,6 +305,7 @@ MoeWindow::ComposeBitmap(bool captureScreen)
 	continue;
       anime->Draw(mOffscreenView);
     }
+  this->DrawLight(mOffscreenView);
 
   BBitmap buf(mBitmap);
 
@@ -539,7 +550,93 @@ MoeWindow::MessageReceived(BMessage *msg)
 	this->Invalidate(frame);
 	break;
       }
+
+    case MOE_LISTEN_LIGHT:
+      this->SetListening(msg->GetBool("on", false));
+      break;
+
+    case MOE_LIGHT_TICK:
+      if (mLightOn)
+	{
+	  mLightPhase++;
+	  this->ComposeBitmap(false);
+	  this->Invalidate(this->LightRect());
+	}
+      break;
     }
 }
 
 
+
+
+void
+MoeWindow::SetLightSpot(float x, float y)
+{
+  mLightX = x;
+  mLightY = y;
+}
+
+
+void
+MoeWindow::SetListening(bool on)
+{
+  moe_log("light", "%s (spot %.2f, %.2f)", on ? "on" : "off", mLightX,
+	  mLightY);
+  if (on == mLightOn || mLightX < 0 || mSurface == NULL)
+    return;
+  mLightOn = on;
+  delete mLightTimer;
+  mLightTimer = NULL;
+  if (on)
+    {
+      mLightPhase = 0;
+      BMessage tick(MOE_LIGHT_TICK);
+      mLightTimer = new BMessageRunner(BMessenger(this), &tick, 80000);
+    }
+  this->ComposeBitmap(false);
+  this->Invalidate(this->LightRect());
+}
+
+
+// The light and its glow, in the picture's coordinates
+BRect
+MoeWindow::LightRect(void)
+{
+  BRect bounds = mSurface->Bounds();
+  float width = bounds.Width() + 1;
+  float radius = std::max(3.0f, width * 0.046f);
+  BPoint center(bounds.left + mLightX * width,
+		bounds.top + mLightY * (bounds.Height() + 1));
+  return BRect(center.x - radius * 2 - 2, center.y - radius * 2 - 2,
+	       center.x + radius * 2 + 2, center.y + radius * 2 + 2);
+}
+
+
+// A small light on her hair band that pulses about once a second while
+// she listens: a cyan glow and a bright centre, blended over the picture
+void
+MoeWindow::DrawLight(BView *view)
+{
+  if (! mLightOn || mLightX < 0 || mSurface == NULL)
+    return;
+  BRect bounds = mSurface->Bounds();
+  float width = bounds.Width() + 1;
+  float radius = std::max(3.0f, width * 0.046f);
+  BPoint center(bounds.left + mLightX * width,
+		bounds.top + mLightY * (bounds.Height() + 1));
+  float pulse = (sinf(mLightPhase * 2 * M_PI / 12) + 1) / 2;
+
+  view->PushState();
+  view->SetDrawingMode(B_OP_ALPHA);
+  view->SetBlendingMode(B_PIXEL_ALPHA, B_ALPHA_COMPOSITE);
+  // The glow grows and fades; the light itself stays bright, so that
+  // it is seen at a glance
+  view->SetHighColor(0, 200, 255, (uint8)(90 + 130 * pulse));
+  view->FillEllipse(center, radius * (1.4f + 0.6f * pulse),
+		    radius * (1.4f + 0.6f * pulse));
+  view->SetHighColor(40, 215, 255, 255);
+  view->FillEllipse(center, radius, radius);
+  view->SetHighColor(225, 250, 255, 255);
+  view->FillEllipse(center, radius * 0.5f, radius * 0.5f);
+  view->PopState();
+}

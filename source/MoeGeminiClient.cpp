@@ -580,6 +580,9 @@ _MemberNumber(const BString& obj, const char* key, double* value)
 }
 
 
+static bool _AsksDictation(const BString& heard);
+
+
 void
 MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
 {
@@ -787,8 +790,19 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
     fGuide->Call(MoeGuideTools::kPointAtName, args, &failed);
   }
 
-  if (!_AnswerConfirm(heard, answer))
-    _TakeAction(json, heard, shotInfo, answer);
+  if (!_AnswerConfirm(heard, answer)) {
+    // Asked in so many words, dictation starts whatever the model said
+    if (!fDictating && _AsksDictation(heard)
+        && _MemberString(json, "action").Trim() != "dictate") {
+      moe_log("dictate", "asked for: started without the model");
+      answer = B_TRANSLATE("Dictation: speak and I will write. Say \"stop "
+                           "dictation\" when you are done.");
+      _TakeAction("{\"action\":\"dictate\",\"target\":\"\"}", heard,
+                  shotInfo, answer);
+    } else {
+      _TakeAction(json, heard, shotInfo, answer);
+    }
+  }
   moe_log("gemini", "answer after %.1f s (screenshot %.1f s, %s)",
           _Seconds(start), shotTime, model.String());
   moe_log("gemini", "heard: %s", heard.String());
@@ -2441,6 +2455,20 @@ _DictatedBreaks(BString& text)
 }
 
 
+// "start dictation", "voglio dettare", not "what is dictation?"
+static bool
+_AsksDictation(const BString& heard)
+{
+  static const char* kDictation[] = { "dettatura", "dictation", NULL };
+  static const char* kStartVerb[] = { "inizia", "avvia", "attiva",
+    "comincia", "fammi", "start", "begin", NULL };
+  static const char* kStart[] = { "dettare", "scrivi quello che dico",
+    "scrivi ciò che dico", "write what i say", NULL };
+  return heard.CountChars() <= 60 && (_HasWord(heard, kStart)
+    || (_HasWord(heard, kDictation) && _HasWord(heard, kStartVerb)));
+}
+
+
 // While dictating, what the user says is typed; the words for dictation
 // end it. Also starts it, without the model, when asked in so many words
 // and the actions are on.
@@ -2448,10 +2476,6 @@ bool
 MoeGeminiClient::_Dictation(const BString& heard, BString& answer)
 {
   static const char* kDictation[] = { "dettatura", "dictation", NULL };
-  static const char* kStartVerb[] = { "inizia", "avvia", "attiva",
-    "comincia", "fammi", "start", "begin", NULL };
-  static const char* kStart[] = { "dettare", "scrivi quello che dico",
-    "scrivi ciò che dico", "write what i say", NULL };
   static const char* kStop[] = { "stop", "basta", "fine", "finito",
     "termina", NULL };
   if (fDictating && system_time() - fDictatedAt > kDictationPause) {
@@ -2459,10 +2483,7 @@ MoeGeminiClient::_Dictation(const BString& heard, BString& answer)
     fDictating = false;
   }
   if (!fDictating) {
-    // "start dictation", not "what is dictation?"
-    bool asked = _HasWord(heard, kStart)
-      || (_HasWord(heard, kDictation) && _HasWord(heard, kStartVerb));
-    if (fActions != "yes" || !asked || heard.CountChars() > 60)
+    if (fActions != "yes" || !_AsksDictation(heard))
       return false;
     fToRun.action = "dictate";
     fToRun.target = "";
