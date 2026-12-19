@@ -699,6 +699,11 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   if (memory.Length() > 0)
     context << "\n" << memory;
   context << _OwnWindows();
+  BString routines = MoeRoutines::Names();
+  if (routines.Length() > 0) {
+    context << "\n[Routines the user saved: " << routines
+            << ". If they ask for one by its name, action routine.]";
+  }
   if (fNoChange.Length() > 0) {
     context << "\n[After your last action, " << fNoChange
             << ", nothing changed on the screen around it: it may not "
@@ -1864,6 +1869,11 @@ MoeGeminiClient::_LocalContext(void)
   BString memory = MoeMemory::Context();
   if (memory.Length() > 0)
     context << memory << "\n";
+  BString routines = MoeRoutines::Names();
+  if (routines.Length() > 0) {
+    context << "[Routines the user saved: " << routines
+            << ". If they ask for one by its name, action routine.]\n";
+  }
   _ActionNote(context);
   return context;
 }
@@ -2450,7 +2460,7 @@ MoeGeminiClient::_Schema(const char* fields, const char* required)
                   << MoeSystemTools::kSimpleNames << "]", 1);
   BString schema("{\"type\":\"object\",\"properties\":{");
   schema << actions << fields
-         << "},\"required\":[" << required << ",\"action\"]}";
+         << "},\"required\":[" << required << ",\"action\",\"target\"]}";
   return schema;
 }
 
@@ -2543,6 +2553,9 @@ MoeGeminiClient::_TakeAction(const BString& json, const BString& heard,
   if (action.action == "none")
     action.action = "";
   action.target = _MemberString(json, "target");
+  if (action.action.Length() > 0)
+    moe_log("action", "asked: %s \"%s\"", action.action.String(),
+            action.target.String());
   action.hasPoint = _MemberNumber(json, "x", &action.x)
     && _MemberNumber(json, "y", &action.y);
   action.width = action.height = 0;
@@ -2710,7 +2723,162 @@ MoeGeminiClient::_RunAction(void)
           done ? "done" : "failed", _Seconds(start));
   if (!done)
     fLookWhat = "";
+  else
+    _Record(action);
   return done;
+}
+
+
+// Steps that may be done again by name: what they pressed, typed or
+// opened, not where; no password or code typed
+void
+MoeGeminiClient::_Record(const Action& action)
+{
+  static const char* kKept[] = { "click", "double_click", "right_click",
+    "key", "type", "append", "open_app", "switch_to", NULL };
+  bool kept = false;
+  for (int32 i = 0; kKept[i] != NULL && !kept; i++)
+    kept = action.action == kKept[i];
+  if (!kept)
+    return;
+  MoeRoutines::Step step;
+  step.action = action.action;
+  if (action.action.EndsWith("click")) {
+    step.label = fLookLabel;
+    if (step.label.Length() == 0) {
+      moe_log("routine", "%s: no control there, not kept",
+              action.action.String());
+      fRecent.clear();       // a routine without it would not work
+      return;
+    }
+  } else {
+    step.target = action.target;
+    if (MoeMemory::LooksSecret(step.target))
+      return;
+  }
+  bigtime_t now = system_time();
+  // A task is what was done in the last minutes
+  while (!fRecent.empty() && now - fRecent.front().first > 600000000)
+    fRecent.erase(fRecent.begin());
+  fRecent.push_back(std::make_pair(now, step));
+  while ((int32)fRecent.size() > MoeRoutines::kMaxSteps)
+    fRecent.erase(fRecent.begin());
+}
+
+
+// save_routine, routine and forget_routine; false if not one of them
+bool
+MoeGeminiClient::_Routine(const Action& action, BString& answer)
+{
+  if (action.action == "save_routine") {
+    std::vector<MoeRoutines::Step> steps;
+    bigtime_t now = system_time();
+    for (size_t i = 0; i < fRecent.size(); i++) {
+      if (now - fRecent[i].first < 600000000)
+        steps.push_back(fRecent[i].second);
+    }
+    BString result;
+    if (steps.empty()) {
+      answer = B_TRANSLATE("I have done nothing in the last minutes that "
+                           "I can do again.");
+    } else if (MoeRoutines::Save(action.target, steps, result)) {
+      answer.SetToFormat(B_TRANSLATE("Saved: ask me for \"%s\" and I'll "
+                                     "do it again."),
+                         action.target.String());
+      fRecent.clear();
+    } else
+      answer = B_TRANSLATE("Sorry, I could not do that.");
+    moe_log("routine", "save %s: %s", action.target.String(),
+            result.String());
+    return true;
+  }
+  if (action.action == "forget_routine") {
+    BString result;
+    if (!MoeRoutines::Forget(action.target, result)) {
+      answer.SetToFormat(B_TRANSLATE("I don't know a routine called "
+                                     "\"%s\"."), action.target.String());
+    }
+    moe_log("routine", "forget %s: %s", action.target.String(),
+            result.String());
+    return true;
+  }
+  if (action.action == "routine") {
+    _RunRoutine(action.target, answer);
+    return true;
+  }
+  return false;
+}
+
+
+// Does a routine again, each click found by its label on the screen as
+// it is now: one control only, and none that deletes or sends; else Moe
+// stops and says where
+bool
+MoeGeminiClient::_RunRoutine(const BString& name, BString& answer)
+{
+  std::vector<MoeRoutines::Step> steps;
+  if (!MoeRoutines::Load(name, steps)) {
+    answer.SetToFormat(B_TRANSLATE("I don't know a routine called "
+                                   "\"%s\"."), name.String());
+    return false;
+  }
+  moe_log("routine", "%s: %d steps", name.String(), (int)steps.size());
+  for (size_t i = 0; i < steps.size(); i++) {
+    if (atomic_get(&sCancel) != 0)
+      return false;
+    const MoeRoutines::Step& step = steps[i];
+    BString before = _ActiveWindow();
+    bool done;
+    if (step.action.EndsWith("click")) {
+      MoeScreenText::Describe(600000);
+      BString found;
+      int32 matches = 0;
+      const char* kinds[] = { "c", "m" };
+      for (int32 k = 0; k < 2; k++) {
+        for (int32 n = 1; ; n++) {
+          BString id;
+          id.SetToFormat("%s%d", kinds[k], (int)n);
+          MoeScreenText::Item item;
+          if (!MoeScreenText::Find(id, &item))
+            break;
+          if (item.label.ICompare(step.label) == 0) {
+            matches++;
+            found = id;
+          }
+        }
+      }
+      if (matches != 1) {
+        moe_log("routine", "step %d: %d controls \"%s\"", (int)i + 1,
+                (int)matches, step.label.String());
+        answer.SetToFormat(B_TRANSLATE("I stopped at step %d: I cannot "
+                                       "find \"%s\" on the screen."),
+                           (int)i + 1, step.label.String());
+        return false;
+      }
+      if (MoeScreenText::IsDangerous(step.label)) {
+        answer.SetToFormat(B_TRANSLATE("I stopped before \"%s\": ask me "
+                                       "to press it if you want."),
+                           step.label.String());
+        return false;
+      }
+      done = fGuide->Act(step.action, found, false, 0, 0, 0, 0,
+                         step.label, false);
+    } else {
+      done = fGuide->Act(step.action, step.target, false, 0, 0, 0, 0,
+                         BString(), false);
+    }
+    moe_log("routine", "step %d %s %s%s: %s", (int)i + 1,
+            step.action.String(), step.target.String(),
+            step.label.String(), done ? "done" : "failed");
+    if (!done) {
+      answer.SetToFormat(B_TRANSLATE("I stopped at step %d: it did not "
+                                     "work."), (int)i + 1);
+      return false;
+    }
+    _WaitForWindow(before, step.action == "open_app" ? 4000000 : 700000);
+  }
+  answer = B_TRANSLATE("Done.");
+  return true;
 }
 
 
@@ -2762,8 +2930,18 @@ MoeGeminiClient::_LookBefore(const Action& action)
 {
   fLookWhat = "";
   fLookSum = 0;
+  fLookLabel = "";
   bool click = action.action == "click" || action.action == "double_click"
     || action.action == "right_click";
+  if (click) {
+    MoeScreenText::Item item;
+    if (!action.hasPoint || MoeScreenText::Find(action.target, &item))
+      fLookLabel = action.label;
+    else {
+      fLookLabel = fGuide->ControlAt(action.x, action.y, action.width,
+                                     action.height);
+    }
+  }
   if (!click && action.action != "open_app")
     return;
   fLookWindow = _ActiveWindow();
@@ -2784,6 +2962,10 @@ MoeGeminiClient::_LookBefore(const Action& action)
     point.y = (item.frame.top + item.frame.bottom) / 2;
   } else
     return;
+  // The mouse there first: a control under it looks different, and that
+  // is not what the click did
+  fGuide->MoveMouse(point);
+  snooze(150000);
   BRect screen = BScreen().Frame();
   fLookArea.Set(point.x - 80, point.y - 60, point.x + 80, point.y + 60);
   fLookArea = fLookArea & screen;
@@ -3222,6 +3404,16 @@ MoeGeminiClient::_QuickActionFirst(BString& answer)
   if (action == "check") {
     fToRun.action = "";
     answer = _SelfCheck();
+    return;
+  }
+  if (action.EndsWith("routine")) {
+    Action routine = fToRun;
+    fToRun.action = "";
+    BString said(answer);
+    answer = "";
+    _Routine(routine, answer);
+    if (answer.Length() == 0)
+      answer = said;
     return;
   }
   if (!MoeSystemTools::IsTool(action) || MoeSystemTools::GivesResult(action)

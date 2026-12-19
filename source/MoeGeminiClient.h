@@ -19,6 +19,7 @@
 #include <Messenger.h>
 #include <String.h>
 #include <StringList.h>
+#include "MoeRoutines.h"
 
 class BMallocIO;
 class MoeGuideTools;
@@ -156,6 +157,9 @@ private:
     double  x, y, width, height;
   };
   void    _LookBefore(const Action& action);
+  void    _Record(const Action& action);
+  bool    _Routine(const Action& action, BString& answer);
+  bool    _RunRoutine(const BString& name, BString& answer);
   BString _Outcome(void);
   Action            fPending;
   Action            fToRun;
@@ -175,6 +179,9 @@ private:
   BString           fLookWhat;
   bigtime_t         fLookAt;
   BString           fNoChange;   // for the model's next question
+  BString           fLookLabel;  // the control a click pressed
+  // What Moe did lately, to save as a routine
+  std::vector<std::pair<bigtime_t, MoeRoutines::Step> > fRecent;
   // A task of several steps: what was asked, the system prompt and the
   // history of its requests, what is done so far
   BString           fStepTask;

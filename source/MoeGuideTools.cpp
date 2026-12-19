@@ -660,6 +660,16 @@ MoeGuideTools::ScreenPoint(double x, double y, double width, double height)
 
 
 bool
+MoeGuideTools::MoveMouse(BPoint point)
+{
+  BString args;
+  args.SetToFormat("{\"where\":{\"x\":%.0f,\"y\":%.0f}}", point.x,
+                   point.y);
+  return _Input("mouse_move", args);
+}
+
+
+bool
 MoeGuideTools::Act(const BString& action, const BString& target,
                    bool hasPoint, double x, double y, double width,
                    double height, const BString& label, bool confirmed)

@@ -59,6 +59,7 @@ public:
   BString ControlAt(double x, double y, double width, double height);
   // Where a point of the last screenshot is on the screen
   BPoint  ScreenPoint(double x, double y, double width, double height);
+  bool    MoveMouse(BPoint point);
   bool    Act(const BString& action, const BString& target, bool hasPoint,
               double x, double y, double width, double height,
               const BString& label = BString(), bool confirmed = false);

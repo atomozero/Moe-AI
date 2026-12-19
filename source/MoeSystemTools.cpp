@@ -41,11 +41,13 @@ namespace MoeSystemTools {
 const char* kSchemaNames =
   ",\"find\",\"open\",\"list\",\"read\",\"info\",\"run\",\"volume\","
   "\"copy\",\"clipboard\",\"remind\",\"reminders\",\"forget\","
-  "\"dictate\",\"remember\",\"unlearn\",\"check\"";
+  "\"dictate\",\"remember\",\"unlearn\",\"check\",\"save_routine\","
+  "\"routine\",\"forget_routine\"";
 
 const char* kSimpleNames =
   ",\"volume\",\"copy\",\"remind\",\"forget\",\"dictate\","
-  "\"remember\",\"unlearn\",\"check\"";
+  "\"remember\",\"unlearn\",\"check\",\"save_routine\",\"routine\","
+  "\"forget_routine\"";
 
 // The actions that need no answer back, for every model
 #define SIMPLE_ACTIONS \
@@ -64,7 +66,13 @@ const char* kSimpleNames =
   "removes what was remembered; target is part of it, or all. " \
   "\"check\": the user asks whether you work well (microphone, " \
   "screen, voice); target is empty and your answer is the report, so " \
-  "say only a few words. "
+  "say only a few words. \"save_routine\": the user asks you to save " \
+  "or keep what you have just done for them under a name, to do it " \
+  "again later (\"save it as mail\"); target is that name only, " \
+  "without the word routine (\"mail\"); nothing " \
+  "is clicked or typed for it. \"routine\": the user asks you to do, " \
+  "run or repeat a routine they saved, by its name; target is the " \
+  "name. \"forget_routine\": removes one; target is its name, or all. "
 
 const char* kSimplePrompt =
   " Besides the screen you can also do these: " SIMPLE_ACTIONS;

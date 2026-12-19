@@ -1,4 +1,4 @@
-1	Italian	application/x-vnd.atomozero.Moe-AI	468385926
+1	Italian	application/x-vnd.atomozero.Moe-AI	3514275488
 {0, plural,one{# second}other{# seconds}}	MascotMenu		{0, plural,one{# secondo}other{# secondi}}
 About	MascotMenu		Informazioni
 bottom	MascotMenu		fondo
@@ -186,3 +186,9 @@ Model: %s.	GeminiClient		Modello: %s.
 Voice: Gemini.	GeminiClient		Voce: quella di Gemini.
 Voice: Gemini's is used up for today, I use the computer's.	GeminiClient		Voce: quella di Gemini è finita per oggi, uso quella del computer.
 Voice: Gemini's is used up for today.	GeminiClient		Voce: quella di Gemini è finita per oggi.
+I have done nothing in the last minutes that I can do again.	GeminiClient		Negli ultimi minuti non ho fatto niente che posso rifare.
+Saved: ask me for "%s" and I'll do it again.	GeminiClient		Salvata: chiedimi "%s" e la rifaccio.
+I don't know a routine called "%s".	GeminiClient		Non conosco una sequenza chiamata "%s".
+I stopped at step %d: I cannot find "%s" on the screen.	GeminiClient		Mi sono fermata al passo %d: non trovo "%s" sullo schermo.
+I stopped before "%s": ask me to press it if you want.	GeminiClient		Mi sono fermata prima di "%s": se vuoi, chiedimi di premerlo.
+I stopped at step %d: it did not work.	GeminiClient		Mi sono fermata al passo %d: non ha funzionato.
