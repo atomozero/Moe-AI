@@ -385,6 +385,7 @@ MoeClaudeClient::_CallClaudeApi(const BString& requestBody)
   try {
     BUrl url(kClaudeApiUrl, false);
     BHttpRequest request(url);
+    request.SetMaxRedirections(0);    // the key goes to Anthropic only
     request.SetMethod(BHttpMethod(BHttpMethod::Post));
     request.SetTimeout(60000000); // 60 seconds
 

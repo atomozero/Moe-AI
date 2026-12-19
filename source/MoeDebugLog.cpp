@@ -10,6 +10,7 @@
 //
 
 #include <algorithm>
+#include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -208,6 +209,29 @@ private:
 };
 
 
+// An API key that slipped into a message is not written: Google's
+// begin with AIza, Anthropic's with sk-ant-. What follows is hidden.
+static void
+_HideKeys(char* message)
+{
+  static const char* kStarts[] = { "AIza", "sk-ant-", NULL };
+  for (int i = 0; kStarts[i] != NULL; i++) {
+    size_t prefix = strlen(kStarts[i]);
+    for (char* at = strstr(message, kStarts[i]); at != NULL;
+         at = strstr(at + prefix, kStarts[i])) {
+      char* end = at + prefix;
+      while (isalnum((unsigned char)*end) || *end == '_' || *end == '-')
+        end++;
+      if (end - at - prefix < 16)
+        continue;                     // a word, not a key
+      const char* hidden = "(hidden)";
+      memmove(at + prefix + strlen(hidden), end, strlen(end) + 1);
+      memcpy(at + prefix, hidden, strlen(hidden));
+    }
+  }
+}
+
+
 // #pragma mark - API
 
 
@@ -219,6 +243,7 @@ moe_log(const char* source, const char* format, ...)
   va_start(args, format);
   vsnprintf(message, sizeof(message), format, args);
   va_end(args);
+  _HideKeys(message);
 
   struct timeval now;
   gettimeofday(&now, NULL);

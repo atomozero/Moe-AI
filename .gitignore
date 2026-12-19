@@ -1,3 +1,6 @@
 objects.*
 .claude/
 .github/
+tests/objects/
+tests/unit_tests
+tests/voice_replay

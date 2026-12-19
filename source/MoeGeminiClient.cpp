@@ -556,6 +556,9 @@ MoeGeminiClient::_Send(const char* model, const BString& body,
   BHttpRequest request(BUrl(url.String(), true));
   request.SetMethod(BHttpMethod(BHttpMethod::Post));
   request.SetTimeout(timeout);
+  // The key, the voice and the screen go to Google only: not to
+  // wherever a redirect would send them
+  request.SetMaxRedirections(0);
 
   BHttpFields fields;
   fields.AddField("x-goog-api-key", fApiKey.String());
