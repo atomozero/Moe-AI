@@ -632,7 +632,12 @@ MoeScreenText::IsDangerous(const BString& label)
     "esci", "quit", "exit", "chiud", "close", "salva", "save", "sostitu",
     "replace", "svuota", "empty", "sovrascriv", "overwrite", "formatt",
     "format", "termina", "kill", "spegni", "shut down", "riavvia",
-    "restart", "sposta", "move", "disinstall", "uninstall", NULL };
+    "restart", "sposta", "move", "disinstall", "uninstall",
+    // what goes to other people or costs money
+    "invia", "send", "rispondi", "reply", "inoltra", "forward",
+    "pubblica", "publish", "paga", "payment", "acquista", "compra", "buy",
+    "checkout", "conferma ordine", "place order", "trasferisc", "transfer",
+    "accedi", "login", "log in", "sign in", NULL };
   BString text(label);
   text.ToLower();
   for (int i = 0; kWords[i] != NULL; i++) {

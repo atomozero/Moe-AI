@@ -54,6 +54,9 @@ public:
   // reason in the log, if it could not be done.
   // label: what an id of the screen in words was when the model chose
   // it; the action is not done if it now names something else
+  // The label of the control under a point of the last screenshot
+  // (0..1000 of its width and height), read from the screen now
+  BString ControlAt(double x, double y, double width, double height);
   bool    Act(const BString& action, const BString& target, bool hasPoint,
               double x, double y, double width, double height,
               const BString& label = BString(), bool confirmed = false);

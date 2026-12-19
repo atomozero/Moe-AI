@@ -155,6 +155,8 @@ private:
   Action            fToRun;
   // An action that cannot be undone, waiting for the user's yes
   Action            fConfirm;
+  bigtime_t         fConfirmAt;    // when it was asked
+  BString           fConfirmAbout; // the control under its point then
   // Typing and keys to do right after fToRun
   std::vector<Action> fThen;
   BString           fTyped;      // the text last typed, for the Terminal
@@ -168,6 +170,7 @@ private:
   BString           fStepUrl;
   int32             fStepCount;
   BString _ConfirmQuestion(const Action& action);
+  void    _AskConfirm(const Action& action);
   // Dictation: what the user says is typed where the cursor is
   bool              fDictating;
   bigtime_t         fDictatedAt;   // the last words typed, or the start

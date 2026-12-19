@@ -132,6 +132,10 @@ static const char* kThenNote =
   "order, instead of waiting for another question; otherwise leave "
   "\"then\" out.";
 static const int32 kMaxThen = 3;
+// A spoken yes counts for this long after the question
+static const bigtime_t kConfirmTime = 30 * 1000000LL;
+// The same action this many times in a row: the task is stuck
+static const int32 kMaxRepeats = 3;
 
 
 static MoeGeminiClient* sClient = NULL;
@@ -337,6 +341,7 @@ MoeGeminiClient::MoeGeminiClient(void)
 {
   fStepCount = 0;
   fEarlyShotAt = 0;
+  fConfirmAt = 0;
 }
 
 
@@ -1873,6 +1878,8 @@ MoeGeminiClient::_WaitForWindow(const BString& before, bigtime_t most)
 void
 MoeGeminiClient::_Steps(BMessenger replyTo, BString& answer)
 {
+  BString lastWhat;
+  int32 repeats = 0;
   while (fStepTask.Length() > 0 && fToRun.action.Length() > 0
          && atomic_get(&sCancel) == 0) {
     if (fStepCount > kMaxSteps) {
@@ -1891,6 +1898,20 @@ MoeGeminiClient::_Steps(BMessenger replyTo, BString& answer)
     what << " " << fToRun.target;
     if (fToRun.label.Length() > 0)
       what << " (" << fToRun.label << ")";
+    if (what == lastWhat)
+      repeats++;
+    else {
+      lastWhat = what;
+      repeats = 1;
+    }
+    if (repeats > kMaxRepeats) {
+      moe_log("steps", "stopped: %s %d times in a row", what.String(),
+              (int)repeats);
+      fToRun.action = "";
+      fStepTask = "";
+      answer = B_TRANSLATE("I stopped here: the task has too many steps.");
+      break;
+    }
     BString before = _ActiveWindow();
     bool done = _RunAction();
     // What the action opens or changes needs a moment to show
@@ -2521,7 +2542,7 @@ MoeGeminiClient::_TakeAction(const BString& json, const BString& heard,
     if (ask.Length() > 0) {
       moe_log("action", "%s %s waits for a spoken yes",
               action.action.String(), action.target.String());
-      fConfirm = action;
+      _AskConfirm(action);
       answer = ask;      // not "I am doing it", then a question
       return;
     }
@@ -2591,7 +2612,7 @@ MoeGeminiClient::_RunChain(BString& answer)
     if (ask.Length() > 0) {
       moe_log("action", "then %s %s waits for a spoken yes",
               steps[i].action.String(), steps[i].target.String());
-      fConfirm = steps[i];
+      _AskConfirm(steps[i]);
       answer << " " << ask;
       return;
     }
@@ -2654,6 +2675,17 @@ MoeGeminiClient::_ConfirmQuestion(const Action& action)
                                  "no."), item.label.String());
     return line;
   }
+  // A click on a point of the screenshot: the control there, now
+  if ((action.action == "click" || action.action == "double_click")
+      && action.hasPoint && !MoeScreenText::Find(action.target, &item)) {
+    BString label = fGuide->ControlAt(action.x, action.y, action.width,
+                                      action.height);
+    if (MoeScreenText::IsDangerous(label)) {
+      line.SetToFormat(B_TRANSLATE("Shall I choose \"%s\"? Say yes or "
+                                   "no."), label.String());
+      return line;
+    }
+  }
   if (MoeSystemTools::NeedsYes(action.action, action.target)) {
     if (action.action == "open") {
       line.SetToFormat(B_TRANSLATE("Shall I start the program \"%s\"? Say "
@@ -2708,7 +2740,10 @@ MoeGeminiClient::_ConfirmQuestion(const Action& action)
                                  "yes or no."), command.String());
     return line;
   }
-  // Enter or space may press the default or focused button
+  // Enter or space may press the default or focused button: the front
+  // window as it is now
+  if (!terminal && action.action == "key" && (enter || keys == "space"))
+    MoeScreenText::Describe(400000);
   BString button = MoeScreenText::DangerousControl();
   if (!terminal && button.Length() > 0 && action.action == "key"
       && (enter || keys == "space")) {
@@ -2721,6 +2756,27 @@ MoeGeminiClient::_ConfirmQuestion(const Action& action)
 }
 
 
+// Keeps an action for the user's yes, and points at its place meanwhile
+void
+MoeGeminiClient::_AskConfirm(const Action& action)
+{
+  fConfirm = action;
+  fConfirmAt = system_time();
+  fConfirmAbout = "";
+  if (action.hasPoint && action.width > 0 && action.height > 0) {
+    if (action.action == "click" || action.action == "double_click")
+      fConfirmAbout = fGuide->ControlAt(action.x, action.y, action.width,
+                                        action.height);
+    BString args;
+    args.SetToFormat("{\"x\":%.0f,\"y\":%.0f}",
+                     action.x / 1000 * action.width,
+                     action.y / 1000 * action.height);
+    bool failed;
+    fGuide->Call(MoeGuideTools::kPointAtName, args, &failed);
+  }
+}
+
+
 bool
 MoeGeminiClient::_AnswerConfirm(const BString& heard, BString& answer)
 {
@@ -2728,6 +2784,12 @@ MoeGeminiClient::_AnswerConfirm(const BString& heard, BString& answer)
     return false;
   Action action = fConfirm;
   fConfirm.action = "";
+  // A yes long after the question is not for it
+  if (system_time() - fConfirmAt > kConfirmTime) {
+    moe_log("action", "%s %s dropped: no answer in time",
+            action.action.String(), action.target.String());
+    return false;
+  }
   int verdict = _YesOrNo(heard);
   if (verdict == 0) {
     moe_log("action", "%s %s dropped: a new request",
@@ -2742,6 +2804,15 @@ MoeGeminiClient::_AnswerConfirm(const BString& heard, BString& answer)
   }
   moe_log("action", "%s %s: the user said yes", action.action.String(),
           action.target.String());
+  // The place asked about must still hold the same control
+  if (fConfirmAbout.Length() > 0
+      && fGuide->ControlAt(action.x, action.y, action.width, action.height)
+         != fConfirmAbout) {
+    moe_log("action", "\"%s\" is no longer there: not done",
+            fConfirmAbout.String());
+    answer = B_TRANSLATE("Sorry, I could not do that.");
+    return true;
+  }
   action.confirmed = true;
   fToRun = action;
   answer = B_TRANSLATE("All right, I'm doing it.");
