@@ -2483,8 +2483,8 @@ MoeGeminiClient::_ActionNote(BString& context)
 // 1 for yes, -1 for no, 0 if it is neither. Only a short answer that
 // is nothing but yes counts: "puoi aprire il browser?" is a new request,
 // not a yes to the question pending.
-static int
-_YesOrNo(const BString& heard)
+int
+moe_yes_or_no(const BString& heard)
 {
   BString text(heard);
   text.ToLower();
@@ -2497,9 +2497,10 @@ _YesOrNo(const BString& heard)
   // Words that change nothing: the wake word, politeness
   static const char* kFiller[] = { "ehi", "hey", "moe", "grazie", "pure",
     "prego", "allora", "beh", "ma", "certamente", "va", "d", "per",
-    "favore", "please", "thanks", NULL };
+    "favore", "please", "thanks", "stare", "perdere", "farlo", "fare",
+    "it", "do", "t", NULL };
   static const char* kNo[] = { "no", "non", "nope", "mai", "annulla",
-    "lascia", "stop", "fermati", NULL };
+    "lascia", "stop", "fermati", "niente", "don", "dont", NULL };
   static const char* kYes[] = { "si", "s\xc3\xac", "ok", "okay", "certo",
     "yes", "yeah", "sure", "fallo", "vai", "procedi", "bene", "accordo",
     "assolutamente", "confermo", "conferma", NULL };
@@ -2581,7 +2582,7 @@ MoeGeminiClient::_TakeAction(const BString& json, const BString& heard,
 
   // The answer to "may I?"
   if (fPending.action.Length() > 0) {
-    int verdict = _YesOrNo(heard);
+    int verdict = moe_yes_or_no(heard);
     if (verdict > 0) {
       moe_log("action", "permission given");
       fActions = "yes";
@@ -3141,7 +3142,7 @@ MoeGeminiClient::_AnswerConfirm(const BString& heard, BString& answer)
             action.action.String(), action.target.String());
     return false;
   }
-  int verdict = _YesOrNo(heard);
+  int verdict = moe_yes_or_no(heard);
   if (verdict == 0) {
     moe_log("action", "%s %s dropped: a new request",
             action.action.String(), action.target.String());

@@ -42,6 +42,10 @@ class BHttpResult;
 //   MOE_VOICE_ERROR ("error")
 //
 // The conversation is kept in memory only, without audio or images.
+// 1 for a spoken yes, -1 for a no, 0 if the words are something else
+int moe_yes_or_no(const BString& heard);
+
+
 class MoeGeminiClient : public BLooper
 {
 public:
