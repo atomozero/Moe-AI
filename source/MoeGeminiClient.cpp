@@ -698,7 +698,7 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   strftime(stamp, sizeof(stamp), "%A %d %B %Y, %H:%M",
            localtime_r(&now, &local));
   context << "\n[Now: " << stamp << ".]";
-  BString memory = MoeMemory::Context();
+  BString memory = MoeMemory::Context(_FrontAppName());
   if (memory.Length() > 0)
     context << "\n" << memory;
   context << _OwnWindows();
@@ -1869,7 +1869,7 @@ MoeGeminiClient::_LocalContext(void)
   BString language = _SystemLanguage();
   if (language.Length() > 0)
     context << "[Answer in " << language << ".]\n";
-  BString memory = MoeMemory::Context();
+  BString memory = MoeMemory::Context(_FrontAppName());
   if (memory.Length() > 0)
     context << memory << "\n";
   BString routines = MoeRoutines::Names();
@@ -3438,6 +3438,20 @@ MoeGeminiClient::_QuickActionFirst(BString& answer)
   } else {
     answer = B_TRANSLATE("Sorry, I could not do that.");
   }
+}
+
+
+// The name of the program in front, for the notes about it
+BString
+MoeGeminiClient::_FrontAppName(void)
+{
+  BString name;
+  MoeActiveWindowWatcher* watcher = MoeActiveWindowWatcher::Watcher();
+  watcher->Lock();
+  if (watcher->IsActive())
+    name = watcher->CurrentAppName();
+  watcher->Unlock();
+  return name;
 }
 
 

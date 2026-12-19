@@ -14,15 +14,18 @@
 namespace MoeMemory {
 
 // Keeps a sentence; result says what happened, for the log. False, with
-// result "secret", for something that looks like a password or a code
+// result "secret", for something that looks like a password or a code.
+// "Program|sentence" is a note about one program, told to the model only
+// while that program is in front (as freefall's app notes)
 bool    Add(const BString& text, BString& result);
 // Removes the sentences that contain what, or all of them with "all"
 bool    Forget(const BString& what, BString& result);
 // A password, a PIN, a card, an account or a long number: never kept,
 // and not sent again with the next questions
 bool    LooksSecret(const BString& text);
-// For the model's context: the sentences kept, or nothing
-BString Context(void);
+// For the model's context: the sentences kept, and the notes about the
+// program in front; or nothing
+BString Context(const BString& appName = BString());
 
 }
 

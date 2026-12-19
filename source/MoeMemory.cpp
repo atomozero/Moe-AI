@@ -103,6 +103,19 @@ MoeMemory::LooksSecret(const BString& text)
 }
 
 
+// A note about one program is kept as "@Program\tsentence"
+static bool
+_AppNote(const BString& line, BString* app, BString* sentence)
+{
+  int32 tab = line.FindFirst('\t');
+  if (!line.StartsWith("@") || tab < 2)
+    return false;
+  line.CopyInto(*app, 1, tab - 1);
+  line.CopyInto(*sentence, tab + 1, line.Length() - tab - 1);
+  return true;
+}
+
+
 bool
 MoeMemory::Add(const BString& text, BString& result)
 {
@@ -110,6 +123,15 @@ MoeMemory::Add(const BString& text, BString& result)
   sentence.ReplaceAll('\n', ' ');
   sentence.ReplaceAll('\t', ' ');
   sentence.Trim();
+  BString app;
+  int32 bar = sentence.FindFirst('|');
+  if (bar > 0) {
+    sentence.CopyInto(app, 0, bar);
+    sentence.Remove(0, bar + 1);
+    app.RemoveSet("@");
+    app.Trim();
+    sentence.Trim();
+  }
   if (sentence.Length() == 0) {
     result = "Nothing to remember.";
     return false;
@@ -120,6 +142,8 @@ MoeMemory::Add(const BString& text, BString& result)
   }
   if (sentence.CountChars() > kMaxChars)
     sentence.TruncateChars(kMaxChars);
+  if (app.Length() > 0)
+    sentence.Prepend(BString("@") << app << "\t");
 
   BAutolock lock(sLock);
   BStringList list = _Load();
@@ -172,15 +196,27 @@ MoeMemory::Forget(const BString& what, BString& result)
 
 
 BString
-MoeMemory::Context(void)
+MoeMemory::Context(const BString& appName)
 {
   BAutolock lock(sLock);
   BStringList list = _Load();
-  if (list.CountStrings() == 0)
-    return BString();
-  BString context("[What the user asked you to remember:");
-  for (int32 i = 0; i < list.CountStrings(); i++)
-    context << " - " << list.StringAt(i);
-  context << "]";
+  BString general, notes;
+  for (int32 i = 0; i < list.CountStrings(); i++) {
+    BString app, sentence;
+    if (!_AppNote(list.StringAt(i), &app, &sentence))
+      general << " - " << list.StringAt(i);
+    else if (appName.Length() > 0 && (appName.IFindFirst(app) >= 0
+                                      || app.IFindFirst(appName) >= 0))
+      notes << " - " << sentence;
+  }
+  BString context;
+  if (general.Length() > 0)
+    context << "[What the user asked you to remember:" << general << "]";
+  if (notes.Length() > 0) {
+    if (context.Length() > 0)
+      context << "\n";
+    context << "[About " << appName << ", the program in front, the user "
+               "asked you to remember:" << notes << "]";
+  }
   return context;
 }

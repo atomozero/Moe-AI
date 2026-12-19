@@ -62,7 +62,10 @@ const char* kSimpleNames =
   "they say is typed where the cursor is, until they say stop " \
   "dictation. \"remember\": the user asks you to remember something " \
   "about them or how they like things done; target is it, one short " \
-  "sentence in their words; never a password or a code. \"unlearn\": " \
+  "sentence in their words; never a password or a code. When it is " \
+  "about one program only, target is the program's name, a bar and the " \
+  "sentence (\"StyledEdit|save letters as plain text\"): it is told " \
+  "to you only while that program is in front. \"unlearn\": " \
   "removes what was remembered; target is part of it, or all. " \
   "\"check\": the user asks whether you work well (microphone, " \
   "screen, voice); target is empty and your answer is the report, so " \

@@ -71,6 +71,7 @@ private:
                  bool runAction = false);
   void    _QueueThen(const BString& json);
   BString _SelfCheck(void);
+  BString _FrontAppName(void);
   BString _OwnWindows(void);
   static bool _IsHomeAddress(const struct sockaddr* address);
   void    _RunChain(BString& answer);
