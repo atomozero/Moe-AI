@@ -31,6 +31,7 @@
 #include <fcntl.h>
 #include <vector>
 #include "MoeDebugLog.h"
+#include "MoeMemory.h"
 #include "MoeReminders.h"
 #include "power_managment.h"
 
@@ -40,10 +41,11 @@ namespace MoeSystemTools {
 const char* kSchemaNames =
   ",\"find\",\"open\",\"list\",\"read\",\"info\",\"run\",\"volume\","
   "\"copy\",\"clipboard\",\"remind\",\"reminders\",\"forget\","
-  "\"dictate\"";
+  "\"dictate\",\"remember\",\"unlearn\",\"check\"";
 
 const char* kSimpleNames =
-  ",\"volume\",\"copy\",\"remind\",\"forget\",\"dictate\"";
+  ",\"volume\",\"copy\",\"remind\",\"forget\",\"dictate\","
+  "\"remember\",\"unlearn\",\"check\"";
 
 // The actions that need no answer back, for every model
 #define SIMPLE_ACTIONS \
@@ -56,7 +58,13 @@ const char* kSimpleNames =
   "removes a reminder; target is its number, part of its text, or all. " \
   "\"dictate\": the user wants to write by voice: from now on what " \
   "they say is typed where the cursor is, until they say stop " \
-  "dictation. "
+  "dictation. \"remember\": the user asks you to remember something " \
+  "about them or how they like things done; target is it, one short " \
+  "sentence in their words; never a password or a code. \"unlearn\": " \
+  "removes what was remembered; target is part of it, or all. " \
+  "\"check\": the user asks whether you work well (microphone, " \
+  "screen, voice); target is empty and your answer is the report, so " \
+  "say only a few words. "
 
 const char* kSimplePrompt =
   " Besides the screen you can also do these: " SIMPLE_ACTIONS;
@@ -89,7 +97,8 @@ IsTool(const BString& action)
   return action == "find" || action == "open" || action == "list"
     || action == "read" || action == "info" || action == "run"
     || action == "volume" || action == "copy" || action == "clipboard"
-    || action == "remind" || action == "reminders" || action == "forget";
+    || action == "remind" || action == "reminders" || action == "forget"
+    || action == "remember" || action == "unlearn";
 }
 
 
@@ -744,6 +753,10 @@ Run(const BString& action, const BString& target, BString& result)
     done = MoeReminders::List(result);
   else if (action == "forget")
     done = MoeReminders::Forget(target, result);
+  else if (action == "remember")
+    done = MoeMemory::Add(target, result);
+  else if (action == "unlearn")
+    done = MoeMemory::Forget(target, result);
   BString shown(result);
   if (shown.CountChars() > 200)
     shown.TruncateChars(200) << "\xe2\x80\xa6";

@@ -32,6 +32,10 @@
 #include <HttpResult.h>
 #include <HttpSession.h>
 #include <LocaleRoster.h>
+#include <MediaRoster.h>
+#include <Application.h>
+#include <Screen.h>
+#include <Window.h>
 #include <ctype.h>
 #include <fcntl.h>
 #include <spawn.h>
@@ -48,6 +52,7 @@
 #include "MoeAudio.h"
 #include "MoeGuideTools.h"
 #include "MoeJsonHelper.h"
+#include "MoeMemory.h"
 #include "MoeScreenText.h"
 #include "MoeSystemTools.h"
 #include "MoeGeminiClient.h"
@@ -687,6 +692,10 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   strftime(stamp, sizeof(stamp), "%A %d %B %Y, %H:%M",
            localtime_r(&now, &local));
   context << "\n[Now: " << stamp << ".]";
+  BString memory = MoeMemory::Context();
+  if (memory.Length() > 0)
+    context << "\n" << memory;
+  context << _OwnWindows();
   BString system = MoeSystemTools::Status(false);
   if (system.Length() > 0)
     context << "\n[" << system << ".]";
@@ -952,16 +961,27 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   moe_log("gemini", "heard: %s", heard.String());
   moe_log("gemini", "says: %s", answer.String());
 
-  // The history keeps only the words: no audio, no images
+  // The history keeps only the words: no audio, no images; and not a
+  // password or a code said aloud, that would go out again with every
+  // question after it
+  bool secret = MoeMemory::LooksSecret(heard)
+    || MoeMemory::LooksSecret(_MemberString(json, "say"))
+    || MoeMemory::LooksSecret(_MemberString(json, "target"));
+  if (secret)
+    moe_log("gemini", "a password or a code: not kept in the history");
   std::vector<Turn> kept(2);
   kept[0].model = false;
   BString keptQuestion(context);
   keptQuestion << "\n[Voice question] "
-               << (heard.Length() > 0 ? heard.String() : "(not transcribed)");
+               << (secret ? "(not kept: it had a password or a code)"
+                   : heard.Length() > 0 ? heard.String()
+                   : "(not transcribed)");
   kept[0].parts << "{\"text\":\""
                 << MoeJsonHelper::Escape(keptQuestion.String()) << "\"}";
   kept[1].model = true;
-  kept[1].parts << "{\"text\":\"" << MoeJsonHelper::Escape(json.String())
+  kept[1].parts << "{\"text\":\""
+                << MoeJsonHelper::Escape(secret ? "{\"say\":\"(not kept)\"}"
+                                                : json.String())
                 << "\"}";
   fHistory.push_back(kept);
   while (fHistory.size() > kMaxQuestions)
@@ -1445,6 +1465,13 @@ MoeGeminiClient::_PostLocal(const BString& url, const void* body,
     moe_log("local", "unknown host: %s", host.String());
     return;
   }
+  // The screen goes only to a server of the home network
+  if (!_IsHomeAddress(address->ai_addr)) {
+    moe_log("local", "%s is not on the local network: not used",
+            host.String());
+    freeaddrinfo(address);
+    return;
+  }
   int fd = socket(address->ai_family, SOCK_STREAM, 0);
   if (fd < 0) {
     freeaddrinfo(address);
@@ -1823,6 +1850,9 @@ MoeGeminiClient::_LocalContext(void)
   BString language = _SystemLanguage();
   if (language.Length() > 0)
     context << "[Answer in " << language << ".]\n";
+  BString memory = MoeMemory::Context();
+  if (memory.Length() > 0)
+    context << memory << "\n";
   _ActionNote(context);
   return context;
 }
@@ -2215,8 +2245,14 @@ MoeGeminiClient::_AskLocal(const void* pcm, size_t size,
   moe_log("local", "answer after %.1f s: %s", _Seconds(start),
           answer.String());
 
-  fLocalHistory.push_back(std::make_pair(false, BString("Question: ") << heard));
-  fLocalHistory.push_back(std::make_pair(true, answer));
+  // Not a password or a code: it would go out with every question
+  bool secret = MoeMemory::LooksSecret(heard)
+    || MoeMemory::LooksSecret(answer);
+  fLocalHistory.push_back(std::make_pair(false, BString("Question: ")
+    << (secret ? "(not kept: it had a password or a code)"
+               : heard.String())));
+  fLocalHistory.push_back(std::make_pair(true,
+    secret ? BString("(not kept)") : answer));
   while (fLocalHistory.size() > kMaxQuestions * 2)
     fLocalHistory.erase(fLocalHistory.begin(), fLocalHistory.begin() + 2);
 
@@ -3050,12 +3086,22 @@ void
 MoeGeminiClient::_QuickActionFirst(BString& answer)
 {
   BString action(fToRun.action);
+  if (action == "check") {
+    fToRun.action = "";
+    answer = _SelfCheck();
+    return;
+  }
   if (!MoeSystemTools::IsTool(action) || MoeSystemTools::GivesResult(action)
       || action == "open")
     return;
   if (_RunAction())
     return;
-  if (action == "remind") {
+  if (action == "remember" && fResult == "secret") {
+    answer = B_TRANSLATE("I don't keep passwords or codes: better not to "
+                         "say them aloud.");
+  } else if (action == "unlearn") {
+    answer = B_TRANSLATE("I don't remember anything like that.");
+  } else if (action == "remind") {
     answer = B_TRANSLATE("Sorry, I did not understand when. Say for "
                          "example \"in 20 minutes\" or \"at 15:30\".");
   } else if (action == "forget") {
@@ -3063,6 +3109,123 @@ MoeGeminiClient::_QuickActionFirst(BString& answer)
   } else {
     answer = B_TRANSLATE("Sorry, I could not do that.");
   }
+}
+
+
+// "Moe, are you all right?": the microphone, Pippo, the model and the
+// voice, in a few words to say aloud
+BString
+MoeGeminiClient::_SelfCheck(void)
+{
+  BString report;
+  BMediaRoster* roster = BMediaRoster::Roster();
+  media_node input;
+  bool microphone = roster != NULL && roster->GetAudioInput(&input) == B_OK;
+  if (microphone)
+    roster->ReleaseNode(input);
+  report << (microphone ? B_TRANSLATE("Microphone: ok.")
+                        : B_TRANSLATE("Microphone: not found."));
+
+  bool isError = true;
+  fGuide->Call("get_screen_info", "{}", &isError);
+  report << " " << (isError
+    ? B_TRANSLATE("Screen and mouse: Pippo is not answering.")
+    : B_TRANSLATE("Screen and mouse: ok."));
+
+  BString model(fBackend == "local" ? fStepModel : fLastGood);
+  if (model.Length() > 0) {
+    BString line;
+    line.SetToFormat(B_TRANSLATE("Model: %s."), model.String());
+    report << " " << line;
+  }
+
+  if (fBackend != "local") {
+    bool voiceLeft = false;
+    for (int32 i = 0; kTtsModels[i] != NULL; i++) {
+      if (!fUsedUp.HasString(kTtsModels[i]))
+        voiceLeft = true;
+    }
+    if (voiceLeft)
+      report << " " << B_TRANSLATE("Voice: Gemini.");
+    else if (access("/boot/home/config/non-packaged/bin/espeak-ng", X_OK) == 0
+             || access("/boot/system/bin/espeak-ng", X_OK) == 0) {
+      report << " " << B_TRANSLATE("Voice: Gemini's is used up for today, "
+                                   "I use the computer's.");
+    } else
+      report << " " << B_TRANSLATE("Voice: Gemini's is used up for today.");
+  }
+  moe_log("check", "%s", report.String());
+  return report;
+}
+
+
+// Where Moe's own windows are, in 0..1000 of the screen: they are in the
+// screenshot, but are not the user's
+BString
+MoeGeminiClient::_OwnWindows(void)
+{
+  BRect screen = BScreen().Frame();
+  if (!screen.IsValid() || be_app == NULL)
+    return BString();
+  std::vector<BRect> places;
+  for (int32 i = 0; BWindow* window = be_app->WindowAt(i); i++) {
+    if (window->LockWithTimeout(50000) != B_OK)
+      continue;
+    BRect frame = window->Frame();
+    bool shown = !window->IsHidden() && !window->IsMinimized()
+      && strcmp(window->Title(), "Moe marker") != 0;
+    window->UnlockLooper();
+    frame = frame & screen;
+    if (!shown || !frame.IsValid())
+      continue;
+    // Windows that touch become one place: the mascot is in slices
+    bool merged = false;
+    for (size_t p = 0; p < places.size() && !merged; p++) {
+      if (places[p].InsetByCopy(-4, -4).Intersects(frame)) {
+        places[p] = places[p] | frame;
+        merged = true;
+      }
+    }
+    if (!merged)
+      places.push_back(frame);
+  }
+  if (places.empty())
+    return BString();
+  BString text("\n[Moe's own windows, the mascot and its balloon, are in "
+               "the screenshot at");
+  for (size_t p = 0; p < places.size() && p < 4; p++) {
+    BRect r = places[p];
+    text << (p > 0 ? ";" : "")
+         << " x " << (int)((r.left - screen.left) * 1000 / screen.Width())
+         << "-" << (int)((r.right - screen.left) * 1000 / screen.Width())
+         << " y " << (int)((r.top - screen.top) * 1000 / screen.Height())
+         << "-" << (int)((r.bottom - screen.top) * 1000 / screen.Height());
+  }
+  text << " (of 1000): they are not the user's, never click there.]";
+  return text;
+}
+
+
+// This computer, or one of the home network: 10/8, 172.16/12,
+// 192.168/16, 169.254/16; for IPv6 ::1, fe80::/10 and fc00::/7
+bool
+MoeGeminiClient::_IsHomeAddress(const struct sockaddr* address)
+{
+  if (address->sa_family == AF_INET) {
+    uint32 ip = ntohl(((const struct sockaddr_in*)address)->sin_addr.s_addr);
+    uint8 a = ip >> 24, b = (ip >> 16) & 0xff;
+    return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31)
+      || (a == 192 && b == 168) || (a == 169 && b == 254);
+  }
+  if (address->sa_family == AF_INET6) {
+    const uint8* ip
+      = ((const struct sockaddr_in6*)address)->sin6_addr.s6_addr;
+    static const uint8 kLoopback[16] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                                         0, 0, 0, 0, 1 };
+    return memcmp(ip, kLoopback, 16) == 0
+      || (ip[0] == 0xfe && (ip[1] & 0xc0) == 0x80) || (ip[0] & 0xfe) == 0xfc;
+  }
+  return false;
 }
 
 

@@ -1,4 +1,4 @@
-1	Italian	application/x-vnd.atomozero.Moe-AI	4191401467
+1	Italian	application/x-vnd.atomozero.Moe-AI	468385926
 {0, plural,one{# second}other{# seconds}}	MascotMenu		{0, plural,one{# secondo}other{# secondi}}
 About	MascotMenu		Informazioni
 bottom	MascotMenu		fondo
@@ -176,3 +176,13 @@ Sorry, I did not understand when. Say for example "in 20 minutes" or "at 15:30".
 I found no reminder like that.	GeminiClient		Non ho trovato un promemoria così.
 Sorry, I could not do that.	GeminiClient		Scusa, non ci sono riuscita.
 I could not type it: dictation stopped.	GeminiClient		Non sono riuscita a scrivere: dettatura finita.
+I don't keep passwords or codes: better not to say them aloud.	GeminiClient		Non conservo password o codici: meglio non dirli ad alta voce.
+I don't remember anything like that.	GeminiClient		Non ricordo niente del genere.
+Microphone: ok.	GeminiClient		Microfono: a posto.
+Microphone: not found.	GeminiClient		Microfono: non lo trovo.
+Screen and mouse: Pippo is not answering.	GeminiClient		Schermo e mouse: Pippo non risponde.
+Screen and mouse: ok.	GeminiClient		Schermo e mouse: a posto.
+Model: %s.	GeminiClient		Modello: %s.
+Voice: Gemini.	GeminiClient		Voce: quella di Gemini.
+Voice: Gemini's is used up for today, I use the computer's.	GeminiClient		Voce: quella di Gemini è finita per oggi, uso quella del computer.
+Voice: Gemini's is used up for today.	GeminiClient		Voce: quella di Gemini è finita per oggi.

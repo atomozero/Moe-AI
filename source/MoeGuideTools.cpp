@@ -670,6 +670,25 @@ MoeGuideTools::Act(const BString& action, const BString& target,
     hasPoint = false;
   }
 
+  // Moe's own windows are in the screenshot too: not for clicks
+  if (hasPoint && (action == "click" || action == "double_click"
+                   || action == "right_click")
+      && be_app != NULL) {
+    for (int32 i = 0; BWindow* window = be_app->WindowAt(i); i++) {
+      if (window->LockWithTimeout(50000) != B_OK)
+        continue;
+      bool hit = !window->IsHidden()
+        && strcmp(window->Title(), "Moe marker") != 0
+        && window->Frame().Contains(point);
+      window->UnlockLooper();
+      if (hit) {
+        moe_log("action", "%s at %.0f,%.0f is on Moe's own window: not done",
+                action.String(), point.x, point.y);
+        return false;
+      }
+    }
+  }
+
   // An id from the screen in words: its place, or its menu command
   MoeScreenText::Item item;
   bool found = MoeScreenText::Find(target, &item);

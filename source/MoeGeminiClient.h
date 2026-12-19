@@ -64,6 +64,9 @@ private:
   void    _Speak(const BString& text, BMessenger replyTo,
                  bool runAction = false);
   void    _QueueThen(const BString& json);
+  BString _SelfCheck(void);
+  BString _OwnWindows(void);
+  static bool _IsHomeAddress(const struct sockaddr* address);
   void    _RunChain(BString& answer);
   BString _ActiveWindow(void);
   void    _WaitForWindow(const BString& before, bigtime_t most);
