@@ -90,6 +90,66 @@ Enable in **Settings** > **Voice** tab. Language is detected automatically from 
 
 ---
 
+## Hands-free voice assistant
+
+Moe can be used without hands: say the wake word, then the request.
+Moe hears it, looks at the screen (through Pippo) and answers aloud; if
+you allow it, she also clicks, types and opens programs for you. The
+model is Google Gemini, or a local Ollama server on your own network.
+
+| Say | What Moe does |
+|-----|---------------|
+| "Moe, what time is it?" / "what is on the screen?" | Answers aloud |
+| "Moe, open the browser" / "press Send" | Does it; asks first for anything that deletes, sends, pays or closes |
+| "Moe, write hello to everyone, then press Enter" | Clicks, types and presses keys in one go |
+| "Moe, remind me in 20 minutes to take the medicine" | A reminder, said aloud when due |
+| "Moe, remember that I prefer short answers" | Keeps it, and tells the model with every question |
+| "Moe, remember that in StyledEdit I save letters as plain text" | A note told only while that program is in front |
+| "Moe, forget what you remember about StyledEdit" | Removes it |
+| "Moe, save what you just did as *mail*" | Saves the last steps as a routine |
+| "Moe, do *mail*" | Does the routine again, finding each button by its name |
+| "Moe, check yourself" | Says whether the microphone, Pippo, the model and the voice work |
+
+### Safety
+
+- A command that deletes, sends, pays, logs in, quits or closes is done
+  only after a spoken yes, also when the model gives a point on the
+  screen rather than a button; the question expires after 30 seconds,
+  and the button is checked again at the yes.
+- The same action is not repeated more than three times in a row.
+- Moe never clicks on her own windows, and tells the model where they
+  are in the screenshot.
+- After a click Moe checks, with no model, whether the screen around it
+  changed, and tells the model when it did not.
+- A routine stops when a button is missing, is there twice, or would
+  delete or send something.
+
+### Privacy
+
+- The screen goes only to Gemini or to a model server on this computer
+  or the home network (127/8, 10/8, 172.16/12, 192.168/16, link-local);
+  other addresses are refused.
+- Gemini never gets the clipboard or the Wi-Fi network name.
+- Passwords, PINs, IBANs and long numbers are never remembered, and a
+  question that contains one is not kept in the conversation.
+- What Moe remembers and the routines are in `~/config/settings/Moe-AI/`
+  (`memory`, `routines`), readable by you only.
+- API keys are hidden in the log, and requests that carry them follow
+  no redirects.
+
+### Voice
+
+Gemini's voices are used while the daily quota lasts; then Moe speaks
+with [eSpeak NG](https://github.com/espeak-ng/espeak-ng) if it is
+installed in `~/config/non-packaged/bin/`.
+
+### Tests
+
+See [tests/README.md](tests/README.md): unit tests that need no network,
+and a replay of recorded voice questions against the real model.
+
+---
+
 ## Included Mascots
 
 Five ready-to-use mascot images in `mascots/`:
