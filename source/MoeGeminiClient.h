@@ -15,6 +15,7 @@
 
 #include <vector>
 #include <Looper.h>
+#include <Rect.h>
 #include <Messenger.h>
 #include <String.h>
 #include <StringList.h>
@@ -154,6 +155,8 @@ private:
     bool    hasPoint;
     double  x, y, width, height;
   };
+  void    _LookBefore(const Action& action);
+  BString _Outcome(void);
   Action            fPending;
   Action            fToRun;
   // An action that cannot be undone, waiting for the user's yes
@@ -164,6 +167,14 @@ private:
   std::vector<Action> fThen;
   BString           fTyped;      // the text last typed, for the Terminal
   BString           fResult;     // of the last file or system action
+  // To tell whether a click did something: the part of the screen
+  // around it and the window in front, before it
+  BRect             fLookArea;
+  uint32            fLookSum;
+  BString           fLookWindow;
+  BString           fLookWhat;
+  bigtime_t         fLookAt;
+  BString           fNoChange;   // for the model's next question
   // A task of several steps: what was asked, the system prompt and the
   // history of its requests, what is done so far
   BString           fStepTask;

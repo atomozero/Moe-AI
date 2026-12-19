@@ -35,6 +35,7 @@
 #include <MediaRoster.h>
 #include <Application.h>
 #include <Screen.h>
+#include <Bitmap.h>
 #include <Window.h>
 #include <ctype.h>
 #include <fcntl.h>
@@ -347,6 +348,8 @@ MoeGeminiClient::MoeGeminiClient(void)
   fStepCount = 0;
   fEarlyShotAt = 0;
   fConfirmAt = 0;
+  fLookSum = 0;
+  fLookAt = 0;
 }
 
 
@@ -696,6 +699,12 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   if (memory.Length() > 0)
     context << "\n" << memory;
   context << _OwnWindows();
+  if (fNoChange.Length() > 0) {
+    context << "\n[After your last action, " << fNoChange
+            << ", nothing changed on the screen around it: it may not "
+               "have worked. If the user asks again, try another way.]";
+    fNoChange = "";
+  }
   BString system = MoeSystemTools::Status(false);
   if (system.Length() > 0)
     context << "\n[" << system << ".]";
@@ -998,6 +1007,8 @@ MoeGeminiClient::_Ask(const void* pcm, size_t size, BMessenger replyTo)
   bigtime_t ttsStart = system_time();
   _Speak(answer, replyTo, !chain);
   moe_log("gemini", "voice ready after %.1f s more", _Seconds(ttsStart));
+  fNoChange = "";
+  _Outcome();
 }
 
 
@@ -1948,8 +1959,12 @@ MoeGeminiClient::_Steps(BMessenger replyTo, BString& answer)
     _WaitForWindow(before, what.StartsWith("open_app") ? 4000000 : 700000);
     if (atomic_get(&sCancel) != 0)
       break;
+    BString outcome = done ? _Outcome() : BString();
     fStepDone << fStepCount << ". " << what
-              << (done ? ": done" : ": it failed") << "\n";
+              << (done ? ": done" : ": it failed");
+    if (outcome.Length() > 0)
+      fStepDone << ", " << outcome;
+    fStepDone << "\n";
     if (fResult.Length() > 0)
       fStepDone << "Result:\n" << fResult << "\n";
     fStepCount++;
@@ -2676,6 +2691,7 @@ MoeGeminiClient::_RunAction(void)
   }
   bigtime_t start = system_time();
   fResult = "";
+  _LookBefore(action);
   bool done;
   if (action.action == "dictate") {
     fDictating = true;
@@ -2692,7 +2708,124 @@ MoeGeminiClient::_RunAction(void)
   }
   moe_log("action", "%s %s in %.1f s", action.action.String(),
           done ? "done" : "failed", _Seconds(start));
+  if (!done)
+    fLookWhat = "";
   return done;
+}
+
+
+// A sum of the pixels of a part of the screen, to tell whether it
+// changed; not the pixels of Moe's own windows, that move and blink.
+// 0 if it could not be read
+static uint32
+_RegionSum(BRect area)
+{
+  std::vector<BRect> own;
+  for (int32 i = 0; be_app != NULL && i < be_app->CountWindows(); i++) {
+    BWindow* window = be_app->WindowAt(i);
+    if (window == NULL || window->LockWithTimeout(50000) != B_OK)
+      continue;
+    if (!window->IsHidden())
+      own.push_back(window->Frame().InsetByCopy(-2, -2));
+    window->UnlockLooper();
+  }
+  BBitmap* shot = NULL;
+  if (BScreen().GetBitmap(&shot, false, &area) != B_OK || shot == NULL) {
+    delete shot;
+    return 0;
+  }
+  uint32 sum = 2166136261u;                     // FNV-1a
+  const uint8* bits = (const uint8*)shot->Bits();
+  int32 rowBytes = shot->BytesPerRow();
+  int32 width = shot->Bounds().IntegerWidth() + 1;
+  int32 height = shot->Bounds().IntegerHeight() + 1;
+  for (int32 y = 0; y < height; y++) {
+    const uint32* row = (const uint32*)(bits + y * rowBytes);
+    for (int32 x = 0; x < width; x++) {
+      BPoint point(area.left + x, area.top + y);
+      bool mine = false;
+      for (size_t w = 0; w < own.size() && !mine; w++)
+        mine = own[w].Contains(point);
+      uint32 pixel = mine ? 0 : (row[x] & 0x00ffffff);
+      sum = (sum ^ pixel) * 16777619u;
+    }
+  }
+  delete shot;
+  return sum == 0 ? 1 : sum;
+}
+
+
+// Before a click: the part of the screen around it, and the window in
+// front. After it, _Outcome() tells whether anything changed there
+void
+MoeGeminiClient::_LookBefore(const Action& action)
+{
+  fLookWhat = "";
+  fLookSum = 0;
+  bool click = action.action == "click" || action.action == "double_click"
+    || action.action == "right_click";
+  if (!click && action.action != "open_app")
+    return;
+  fLookWindow = _ActiveWindow();
+  fLookWhat << action.action << " " << action.target;
+  if (action.label.Length() > 0)
+    fLookWhat << " (" << action.label << ")";
+  fLookAt = system_time();
+  if (!click)
+    return;
+  BPoint point;
+  MoeScreenText::Item item;
+  if (action.hasPoint)
+    point = fGuide->ScreenPoint(action.x, action.y, action.width,
+                                action.height);
+  else if (MoeScreenText::Find(action.target, &item)
+           && item.frame.IsValid()) {
+    point.x = (item.frame.left + item.frame.right) / 2;
+    point.y = (item.frame.top + item.frame.bottom) / 2;
+  } else
+    return;
+  BRect screen = BScreen().Frame();
+  fLookArea.Set(point.x - 80, point.y - 60, point.x + 80, point.y + 60);
+  fLookArea = fLookArea & screen;
+  if (fLookArea.IsValid())
+    fLookSum = _RegionSum(fLookArea);
+  if (fLookSum == 0)
+    moe_log("check", "cannot read the screen around %.0f,%.0f", point.x,
+            point.y);
+}
+
+
+// Whether the last click or program changed the screen, as in
+// DeskDive's checks: the window in front, or the pixels around the
+// click. Empty if it cannot tell; the model is told at its next step
+BString
+MoeGeminiClient::_Outcome(void)
+{
+  if (fLookWhat.Length() == 0)
+    return BString();
+  BString what(fLookWhat);
+  fLookWhat = "";
+  // What the click opens needs a moment to be drawn
+  bigtime_t waited = system_time() - fLookAt;
+  if (waited < 700000)
+    snooze(700000 - waited);
+  if (_ActiveWindow() != fLookWindow) {
+    moe_log("check", "%s: another window in front", what.String());
+    return "the window in front changed";
+  }
+  if (fLookSum == 0)
+    return what.StartsWith("open_app") ? "no new window came to the front"
+                                       : BString();
+  uint32 after = _RegionSum(fLookArea);
+  if (after == 0)
+    return BString();
+  if (after != fLookSum) {
+    moe_log("check", "%s: the screen around it changed", what.String());
+    return "the screen around it changed";
+  }
+  moe_log("check", "%s: nothing changed around it", what.String());
+  fNoChange = what;
+  return "nothing changed on the screen around it: it may not have worked";
 }
 
 

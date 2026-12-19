@@ -627,9 +627,7 @@ MoeGuideTools::ControlAt(double x, double y, double width, double height)
 {
   if (width <= 0 || height <= 0)
     return BString();
-  double px = x / 1000 * width, py = y / 1000 * height;
-  BPoint point(fHasShot ? fShotOriginX + px * fShotScaleX : px,
-               fHasShot ? fShotOriginY + py * fShotScaleY : py);
+  BPoint point = ScreenPoint(x, y, width, height);
   MoeScreenText::Describe(400000);
   // The smallest control there: a button rather than the box around it
   BString label;
@@ -649,6 +647,15 @@ MoeGuideTools::ControlAt(double x, double y, double width, double height)
     }
   }
   return label;
+}
+
+
+BPoint
+MoeGuideTools::ScreenPoint(double x, double y, double width, double height)
+{
+  double px = x / 1000 * width, py = y / 1000 * height;
+  return BPoint(fHasShot ? fShotOriginX + px * fShotScaleX : px,
+                fHasShot ? fShotOriginY + py * fShotScaleY : py);
 }
 
 
